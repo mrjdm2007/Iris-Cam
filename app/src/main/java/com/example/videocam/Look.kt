@@ -175,7 +175,7 @@ object Look {
         "Fujifilm Classic Chrome (inspired)", "Fujifilm Velvia (inspired)", "Fujifilm Astia (inspired)",
         "Fujifilm Pro Neg (inspired)", "Fujifilm Nostalgic Neg (inspired)", "Sony S-Cinetone (inspired)",
         "Panasonic Lumix Cinelike D (inspired)", "Nikon Natural Colour (inspired)",
-        "RED Komodo Cinema (inspired)", "ARRI Alexa 35 (inspired)"
+        "RED Komodo Cinema (inspired)"
     )
 
     private fun filterMatrix(id: Int): ColorMatrix {
@@ -246,12 +246,6 @@ object Look {
                 -0.025f, 0.02f, 1.06f, 0f, 3f,
                 0f, 0f, 0f, 1f, 0f
             )) // RED Komodo-inspired cinema grade; retained for stable preset indexing
-            31 -> ColorMatrix(floatArrayOf(
-                1.025f, -0.012f, -0.013f, 0f, 1.5f,
-                -0.006f, 1.018f, -0.012f, 0f, 0.5f,
-                -0.012f, 0.014f, 0.998f, 0f, 2f,
-                0f, 0f, 0f, 1f, 0f
-            )).apply { postConcat(basic(0.97f, 1.00f, 0f, 0f, 0f)) } // ARRI Alexa 35-inspired approximation, not an official ARRI transform
             else -> ColorMatrix()
         }
     }
