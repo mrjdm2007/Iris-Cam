@@ -683,7 +683,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun showLooksDialog() {
         val groups = listOf(
             "Natural" to listOf(0),
-            "Inspired" to listOf(27, 31, 29, 28),
+            "Inspired" to listOf(27, 29, 28),
             "Cinematic" to listOf(2, 3, 4, 5, 6, 7, 8)
         )
         val names = Look.FILTER_NAMES
@@ -1568,7 +1568,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
             "Colour · Golden Hour" to 12,
             "Colour · Zeiss Colours (inspired)" to 18,
             "Colour · Sony S-Cinetone (inspired)" to 27,
-            "Colour · ARRI Alexa 35 (inspired)" to 31,
             "Colour · Nikon Natural Colour (inspired)" to 29,
             "Colour · Panasonic Lumix Cinelike D (inspired)" to 28,
         )
