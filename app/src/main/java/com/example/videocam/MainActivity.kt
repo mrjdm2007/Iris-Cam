@@ -890,9 +890,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         root.addView(lockText, lp(WRAP, WRAP, Gravity.TOP or Gravity.START, dp(14), dp(72), 0, 0))
 
         // ----- left tool strip -----
-        t2x = chip("2x") {
+        t2x = chip("1.4x") {
             cam.cancelZoomPull()
-            cam.setZoom(if (cam.zoom >= 1.9f) 1f else 2f)
+            cam.setZoom(if (cam.zoom >= 1.35f) 1f else 1.4f)
         }
         tTorch = chip("\u26A1") { if (cfg.mode == 1) cycleFlash() else cam.toggleTorch() }
         tTorch.textSize = 18f
@@ -3557,6 +3557,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
     override fun onZoomChanged(z: Float) {
         zoomLabel.text = "ZOOM " + fmtZoom(z)
         zoomSlider.setZoomSilently(z)
-        setActive(t2x, z >= 1.9f)
+        setActive(t2x, z >= 1.35f)
     }
 }
