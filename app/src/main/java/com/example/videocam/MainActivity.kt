@@ -221,6 +221,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private var facePromptShownForCurrentPresence = false
     private var facePortraitPreviousEffects: PhotoEffectState? = null
     private var facePortraitExpiry: Runnable? = null
+    private var faceConfirmationUntil = 0L
+    private var faceEffectsActive = false
+    private var detectedFaceCountNow = 0
+    private lateinit var facePrompt: TextView
     private var countdown = 0
     private var askedPerms = false
     private var lastClip: Uri? = null
@@ -423,6 +427,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (temporaryBaseline != null) restorePhotoEffects(temporaryBaseline)
         facePortraitExpiry = null
         facePortraitPreviousEffects = null
+        faceConfirmationUntil = 0L
+        faceEffectsActive = false
+        detectedFaceCountNow = 0
+        facePromptShownForCurrentPresence = false
+        hideFacePortraitPrompt()
         oneFourPreviousEffects = null
         oneFourPresetActive = false
         if (cfgDirty) store.save("last", cfg)
@@ -507,31 +516,51 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun showFacePortraitPrompt() {
-        if (cfg.mode != 1 || oneFourPresetActive || cfg.portraitPhotoModeEnabled) return
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Face detected")
-            .setMessage("Enable Portrait Blur at 70% for the next 5 minutes?")
-            .setNegativeButton("Not now", null)
-            .setPositiveButton("Enable for 5 min") { _, _ ->
-                facePortraitExpiry?.let { ui.removeCallbacks(it) }
-                facePortraitPreviousEffects = currentPhotoEffects()
-                cfg.portraitPhotoModeEnabled = true
-                cfg.portraitBlurPercent = 70
-                cfgDirty = true
-                val expiry = Runnable {
-                    facePortraitPreviousEffects?.let { previous ->
-                        if (oneFourPresetActive) oneFourPreviousEffects = previous
-                        else restorePhotoEffects(previous)
-                    }
-                    facePortraitPreviousEffects = null
-                    facePortraitExpiry = null
-                    toast("Temporary portrait mode ended")
-                }
-                facePortraitExpiry = expiry
-                ui.postDelayed(expiry, 5 * 60 * 1000L)
-                toast("Portrait Blur enabled · 70% · 5 minutes")
-            }
-            .show()
+        if (!::facePrompt.isInitialized || cfg.mode != 1 || oneFourPresetActive ||
+            cfg.portraitPhotoModeEnabled || faceConfirmationUntil > SystemClock.elapsedRealtime()) return
+        facePrompt.visibility = View.VISIBLE
+    }
+
+    private fun hideFacePortraitPrompt() {
+        if (::facePrompt.isInitialized) facePrompt.visibility = View.GONE
+    }
+
+    private fun activateFacePortraitEffects() {
+        if (oneFourPresetActive || faceEffectsActive) return
+        if (facePortraitPreviousEffects == null) facePortraitPreviousEffects = currentPhotoEffects()
+        cfg.portraitPhotoModeEnabled = true
+        cfg.portraitBlurPercent = 50
+        cfg.bokehEnhancementEnabled = true
+        faceEffectsActive = true
+        cfgDirty = true
+        refreshUi()
+        toast("Face detected, portrait mode at 50% active.")
+    }
+
+    private fun deactivateFacePortraitEffects() {
+        if (!faceEffectsActive) return
+        facePortraitPreviousEffects?.let { restorePhotoEffects(it) }
+        faceEffectsActive = false
+    }
+
+    private fun confirmFacePortraitMode() {
+        if (detectedFaceCountNow !in 1..2 || cfg.mode != 1 || oneFourPresetActive) {
+            hideFacePortraitPrompt()
+            return
+        }
+        hideFacePortraitPrompt()
+        facePromptShownForCurrentPresence = true
+        faceConfirmationUntil = SystemClock.elapsedRealtime() + 5 * 60 * 1000L
+        facePortraitExpiry?.let { ui.removeCallbacks(it) }
+        facePortraitExpiry = Runnable {
+            faceConfirmationUntil = 0L
+            deactivateFacePortraitEffects()
+            facePortraitPreviousEffects = null
+            facePortraitExpiry = null
+            facePromptShownForCurrentPresence = false
+            if (detectedFaceCountNow in 1..2) showFacePortraitPrompt()
+        }.also { ui.postDelayed(it, 5 * 60 * 1000L) }
+        activateFacePortraitEffects()
     }
 
     private fun lp(w: Int, h: Int, g: Int, l: Int = 0, t: Int = 0, r: Int = 0, b: Int = 0) =
@@ -992,6 +1021,20 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun buildUi() {
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        facePrompt = TextView(this).apply {
+            text = "Tap to enable Portrait Mode."
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            background = roundBg(0xFF16834A.toInt(), 22)
+            elevation = dp(8).toFloat()
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener { confirmFacePortraitMode() }
+        }
+        root.addView(facePrompt, lp(WRAP, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, 0, 0, dp(88)))
         root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, orr, ob ->
             if (r - l != orr - ol || b - t != ob - ot) root.post { relayoutPreview() }
         }
@@ -1090,15 +1133,20 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val nextZoom = if (turningOff) 1f else 1.4f
             if (cfg.mode == 1) {
                 if (turningOff) {
-                    oneFourPreviousEffects?.let { restorePhotoEffects(it) }
+                    val previous = oneFourPreviousEffects
                     oneFourPreviousEffects = null
                     oneFourPresetActive = false
+                    previous?.let { restorePhotoEffects(it) }
+                    if (faceConfirmationUntil > SystemClock.elapsedRealtime() && detectedFaceCountNow in 1..2) {
+                        activateFacePortraitEffects()
+                    }
                     toast("1.4x preset off · previous photo effects restored")
                 } else {
                     if (!oneFourPresetActive) {
-                        oneFourPreviousEffects = currentPhotoEffects()
+                        oneFourPreviousEffects = facePortraitPreviousEffects ?: currentPhotoEffects()
                         oneFourPresetActive = true
                     }
+                    hideFacePortraitPrompt()
                     cfg.portraitPhotoModeEnabled = true
                     cfg.portraitBlurPercent = 80
                     cfg.bokehEnhancementEnabled = true
@@ -3759,14 +3807,23 @@ class MainActivity : Activity(), CameraController.Callbacks {
         loadLatestClip()
     }
 
-    override fun onFaceDetected(detected: Boolean) {
-        if (!detected) {
-            facePromptShownForCurrentPresence = false
+    override fun onFaceDetected(faceCount: Int) {
+        detectedFaceCountNow = faceCount.coerceAtLeast(0)
+        if (cfg.mode != 1 || oneFourPresetActive) {
+            hideFacePortraitPrompt()
             return
         }
-        if (cfg.mode == 1 && !facePromptShownForCurrentPresence) {
-            facePromptShownForCurrentPresence = true
-            if (!oneFourPresetActive && !cfg.portraitPhotoModeEnabled) showFacePortraitPrompt()
+        if (detectedFaceCountNow !in 1..2) {
+            hideFacePortraitPrompt()
+            facePromptShownForCurrentPresence = false
+            deactivateFacePortraitEffects()
+            return
+        }
+        if (faceConfirmationUntil > SystemClock.elapsedRealtime()) {
+            hideFacePortraitPrompt()
+            activateFacePortraitEffects()
+        } else if (!cfg.portraitPhotoModeEnabled) {
+            showFacePortraitPrompt()
         }
     }
 
