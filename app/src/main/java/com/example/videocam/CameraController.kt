@@ -249,6 +249,7 @@ class CameraController(
     private var faceRegion: MeteringRectangle? = null
     @Volatile
     private var detectedFaceCount = 0
+    @Volatile
     private var lastFaceCount = -1
 
     private val highSpeed get() = cfg.mode == 0 && cfg.fps > 60
@@ -617,12 +618,14 @@ class CameraController(
 
     fun start() {
         if (released) return
+        lastFaceCount = -1
         started = true
         if (device == null && tv.isAvailable) openCamera()
     }
 
     fun stop() {
         started = false
+        lastFaceCount = -1
         rackAnim?.cancel()
         cancelZoomPull()
         if (recording) stopRecording()
