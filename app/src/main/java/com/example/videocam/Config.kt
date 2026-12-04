@@ -75,6 +75,12 @@ data class Config(
     var photoH: Int = 0,
     var flashMode: Int = 0,          // 0 off, 1 on, 2 auto
     var photoNrOff: Boolean = false,
+    var portraitPhotoModeEnabled: Boolean = false,
+    var portraitBlurPercent: Int = 50,
+    var bokehEnhancementEnabled: Boolean = false,
+    var bokehStrength: Int = 25,
+    var bokehGlow: Int = 50,
+    var bokehShape: Int = 0,
     var portrait: Boolean = false,
     var scene: Int = 0,              // photo scene: 0 normal, 1 night, 2 astro, 3 multi-frame HDR fusion
     var hdrFrames: Int = 4,          // four-frame Ultra HDR bracket
@@ -135,6 +141,12 @@ data class Config(
         photoH = o.photoH
         flashMode = o.flashMode
         photoNrOff = o.photoNrOff
+        portraitPhotoModeEnabled = o.portraitPhotoModeEnabled
+        portraitBlurPercent = o.portraitBlurPercent
+        bokehEnhancementEnabled = o.bokehEnhancementEnabled
+        bokehStrength = o.bokehStrength
+        bokehGlow = o.bokehGlow
+        bokehShape = o.bokehShape
         portrait = o.portrait
         scene = o.scene
         hdrFrames = o.hdrFrames
@@ -196,6 +208,12 @@ data class Config(
         .put("photoH", photoH)
         .put("flashMode", flashMode)
         .put("photoNrOff", photoNrOff)
+        .put("portraitPhotoModeEnabled", portraitPhotoModeEnabled)
+        .put("portraitBlurPercent", portraitBlurPercent.coerceIn(0, 100))
+        .put("bokehEnhancementEnabled", bokehEnhancementEnabled)
+        .put("bokehStrength", bokehStrength.coerceIn(0, 100))
+        .put("bokehGlow", bokehGlow.coerceIn(0, 100))
+        .put("bokehShape", bokehShape.coerceIn(0, 3))
         .put("portrait", portrait)
         .put("scene", scene)
         .put("hdrFrames", hdrFrames)
@@ -313,6 +331,12 @@ data class Config(
                 photoH = o.optInt("photoH", d.photoH),
                 flashMode = o.optInt("flashMode", d.flashMode),
                 photoNrOff = o.optBoolean("photoNrOff", d.photoNrOff),
+                portraitPhotoModeEnabled = o.optBoolean("portraitPhotoModeEnabled", d.portraitPhotoModeEnabled),
+                portraitBlurPercent = o.optInt("portraitBlurPercent", d.portraitBlurPercent).coerceIn(0, 100),
+                bokehEnhancementEnabled = o.optBoolean("bokehEnhancementEnabled", d.bokehEnhancementEnabled),
+                bokehStrength = o.optInt("bokehStrength", d.bokehStrength).coerceIn(0, 100),
+                bokehGlow = o.optInt("bokehGlow", d.bokehGlow).coerceIn(0, 100),
+                bokehShape = o.optInt("bokehShape", d.bokehShape).coerceIn(0, 3),
                 portrait = o.optBoolean("portrait", d.portrait),
                 scene = o.optInt("scene", d.scene),
                 hdrFrames = 4,

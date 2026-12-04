@@ -102,6 +102,12 @@ class CameraController(
         val filterId: Int,
         val filterIntensity: Int,
         val contrast: Int,
+        val portraitPhotoMode: Boolean,
+        val portraitBlurPercent: Int,
+        val bokehEnhancement: Boolean,
+        val bokehStrength: Int,
+        val bokehGlow: Int,
+        val bokehShape: Int,
         val rgbRed: Int,
         val rgbGreen: Int,
         val rgbBlue: Int,
@@ -1324,6 +1330,7 @@ class CameraController(
         // is selected, use ordinary JPEG so the requested look is actually rendered.
         cfg.photoFormat == 3 && ultraHdrAvailable &&
             cfg.filterId == 0 && !cfg.flat &&
+            !cfg.portraitPhotoModeEnabled && !cfg.bokehEnhancementEnabled &&
             (cfg.photoContrastByLens[cfg.cameraId] ?: 40).coerceIn(0, 100) == 0 &&
             cfg.rgbRed == 100 && cfg.rgbGreen == 100 && cfg.rgbBlue == 100 -> ImageFormat.JPEG_R
         else -> ImageFormat.JPEG
@@ -1771,8 +1778,9 @@ class CameraController(
                 finishBusy()
                 return
             }
-            val bracket = if (effMode() == 2) hdrPlan(allowHighIso) else null
-            if (effMode() == 2 && bracket == null) {
+            val photoEffectsActive = cfg.portraitPhotoModeEnabled || cfg.bokehEnhancementEnabled
+            val bracket = if (effMode() == 2 && !photoEffectsActive) hdrPlan(allowHighIso) else null
+            if (effMode() == 2 && !photoEffectsActive && bracket == null) {
                 handler.post { ui.onMessage("Not enough exposure range for Ultra HDR here, saving a normal JPEG") }
             }
             val reqs = ArrayList<CaptureRequest>()
@@ -1811,6 +1819,9 @@ class CameraController(
                 cfg.cameraId, fmt, chars, needRotation(), cfg.photoQuality, reqs.size,
                 cfg.bw, cfg.flat && !cfg.bw, cfg.photoLook, bracket != null, false, cfg.glow, cfg.blue,
                 cfg.filterId, cfg.photoFilterIntensity, (cfg.photoContrastByLens[cfg.cameraId] ?: 40).coerceIn(0, 100),
+                cfg.portraitPhotoModeEnabled, cfg.portraitBlurPercent.coerceIn(0, 100),
+                cfg.bokehEnhancementEnabled, cfg.bokehStrength.coerceIn(0, 100),
+                cfg.bokehGlow.coerceIn(0, 100), cfg.bokehShape.coerceIn(0, 3),
                 cfg.rgbRed, cfg.rgbGreen, cfg.rgbBlue, store.trim(cfg.cameraId), if (bracket != null) 8f else 1f
             )
             synchronized(lock) { shot = sh }
@@ -1929,6 +1940,28 @@ class CameraController(
             out.recycle()
             out = rgb
         }
+        if (sh.portraitPhotoMode && sh.portraitBlurPercent > 0) {
+            val blurred = runCatching {
+                PhotoPortraitBlur.apply(out, sh.portraitBlurPercent, detectedFaceCount = 1)
+            }.getOrNull()
+            if (blurred != null) {
+                out.recycle()
+                out = blurred
+            } else {
+                handler.post { ui.onMessage("Portrait blur could not identify a clear subject; saved the photo without that effect.") }
+            }
+        }
+        if (sh.bokehEnhancement && sh.bokehStrength > 0) {
+            val enhanced = runCatching {
+                PhotoBokehEnhancement.apply(out, sh.bokehStrength, sh.bokehGlow, sh.bokehShape)
+            }.getOrNull()
+            if (enhanced != null) {
+                out.recycle()
+                out = enhanced
+            } else {
+                handler.post { ui.onMessage("Bokeh Enhancement found no suitable background highlights; saved the photo unchanged.") }
+            }
+        }
         return out
     }
 
@@ -1997,7 +2030,8 @@ class CameraController(
             } else {
                 val bytes = sh.jpegs[0]
                 saved = if ((sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 || sh.flat || sh.bw || sh.photoLook != 0 ||
-                    sh.rgbRed != 100 || sh.rgbGreen != 100 || sh.rgbBlue != 100) {
+                    sh.rgbRed != 100 || sh.rgbGreen != 100 || sh.rgbBlue != 100 ||
+                    sh.portraitPhotoMode || sh.bokehEnhancement) {
                     val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                     val out = finishLook(rotateBy(bmp, sh.rotDeg), sh)
                     val u = saveBitmap(out, "$base.jpg", sh.quality)

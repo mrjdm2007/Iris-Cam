@@ -49,6 +49,7 @@ import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.animation.LinearInterpolator
+import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -656,6 +657,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val size = runCatching { cam.captureSize() }.getOrNull()
             val sizeText = size?.let { "%.1f MP · %d × %d".format(it.width * it.height / 1e6, it.width, it.height) } ?: "Unavailable"
             add("PHOTO SIZE", sizeText) { pickPhotoRes() }
+            val portraitDetail = if (cfg.portraitPhotoModeEnabled) "ON · Background blur ${cfg.portraitBlurPercent}%" else "OFF"
+            add("PORTRAIT PHOTO MODE", portraitDetail) { showPortraitPhotoModeDialog() }
+            val bokehDetail = if (cfg.bokehEnhancementEnabled) "ON · Strength ${cfg.bokehStrength}%" else "OFF"
+            add("BOKEH ENHANCEMENT", bokehDetail) { showBokehEnhancementDialog() }
             add("CAPTURE FORMAT", when {
                 cam.effMode() == 2 -> "Ultra HDR · 4-frame bracket"
                 cfg.photoFormat == 3 && cam.ultraHdrAvailable -> "Native Ultra HDR JPEG_R"
@@ -677,6 +682,136 @@ class MainActivity : Activity(), CameraController.Callbacks {
             .setTitle(if (photo) "PHOTO SETTINGS" else "VIDEO FORMAT")
             .setView(ScrollView(this).apply { addView(box) })
             .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showPortraitPhotoModeDialog() {
+        if (cfg.mode != 1 || !idle()) return
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+        }
+        val note = TextView(this).apply {
+            text = "Photo-only subject-aware background blur. The effect is processed into the saved JPEG and does not affect video."
+            setTextColor(0xFFBDB8C7.toInt())
+            textSize = 12f
+            setPadding(0, 0, 0, dp(10))
+        }
+        box.addView(note)
+        val enabled = CheckBox(this).apply {
+            text = "Enable Portrait Photo Mode"
+            setTextColor(0xFFF3F0E8.toInt())
+            isChecked = cfg.portraitPhotoModeEnabled
+        }
+        box.addView(enabled)
+        val amountLabel = TextView(this).apply {
+            text = "BACKGROUND BLUR · ${cfg.portraitBlurPercent}%"
+            setTextColor(0xFFF3F0E8.toInt())
+            textSize = 12f
+            setPadding(0, dp(10), 0, 0)
+        }
+        box.addView(amountLabel)
+        val amount = SeekBar(this).apply {
+            max = 100
+            progress = cfg.portraitBlurPercent.coerceIn(0, 100)
+        }
+        box.addView(amount, LinearLayout.LayoutParams(MATCH, WRAP))
+        enabled.setOnCheckedChangeListener { _, checked ->
+            cfg.portraitPhotoModeEnabled = checked
+            cfgDirty = true
+            amount.isEnabled = checked
+        }
+        amount.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
+                cfg.portraitBlurPercent = value
+                cfgDirty = true
+                amountLabel.text = "BACKGROUND BLUR · ${value}%"
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+        amount.isEnabled = enabled.isChecked
+        MaterialAlertDialogBuilder(this)
+            .setTitle("PORTRAIT PHOTO MODE")
+            .setView(box)
+            .setNegativeButton("Done", null)
+            .show()
+    }
+
+    private fun showBokehEnhancementDialog() {
+        if (cfg.mode != 1 || !idle()) return
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+        }
+        val note = TextView(this).apply {
+            text = "Photo-only enhancement of existing bright background highlights. It is not a replacement for optical depth of field and does not affect video."
+            setTextColor(0xFFBDB8C7.toInt())
+            textSize = 12f
+            setPadding(0, 0, 0, dp(10))
+        }
+        box.addView(note)
+        val enabled = CheckBox(this).apply {
+            text = "Enable Bokeh Enhancement"
+            setTextColor(0xFFF3F0E8.toInt())
+            isChecked = cfg.bokehEnhancementEnabled
+        }
+        box.addView(enabled)
+        fun addSlider(title: String, initial: Int, onChange: (Int) -> Unit): SeekBar {
+            val label = TextView(this).apply {
+                text = "$title · $initial%"
+                setTextColor(0xFFF3F0E8.toInt())
+                textSize = 12f
+                setPadding(0, dp(10), 0, 0)
+            }
+            box.addView(label)
+            val seek = SeekBar(this).apply { max = 100; progress = initial.coerceIn(0, 100) }
+            seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
+                    label.text = "$title · $value%"
+                    if (fromUser) onChange(value)
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+            box.addView(seek, LinearLayout.LayoutParams(MATCH, WRAP))
+            return seek
+        }
+        val strength = addSlider("BOKEH STRENGTH", cfg.bokehStrength) {
+            cfg.bokehStrength = it
+            cfgDirty = true
+        }
+        val glow = addSlider("GLOW", cfg.bokehGlow) {
+            cfg.bokehGlow = it
+            cfgDirty = true
+        }
+        val shapeNames = listOf("Circular", "Oval", "Polygon", "Swirl")
+        val shape = TextView(this).apply {
+            text = "BOKEH SHAPE · ${shapeNames[cfg.bokehShape.coerceIn(0, 3)]}"
+            setTextColor(0xFFF3F0E8.toInt())
+            textSize = 12f
+            setPadding(0, dp(12), 0, dp(6))
+        }
+        box.addView(shape)
+        box.addView(panelAction("CHOOSE SHAPE", "Select the highlight aperture style") {
+            choose("Bokeh shape", shapeNames) { selected ->
+                cfg.bokehShape = selected
+                cfgDirty = true
+                shape.text = "BOKEH SHAPE · ${shapeNames[selected]}"
+            }
+        })
+        enabled.setOnCheckedChangeListener { _, checked ->
+            cfg.bokehEnhancementEnabled = checked
+            cfgDirty = true
+            strength.isEnabled = checked
+            glow.isEnabled = checked
+        }
+        strength.isEnabled = enabled.isChecked
+        glow.isEnabled = enabled.isChecked
+        MaterialAlertDialogBuilder(this)
+            .setTitle("BOKEH ENHANCEMENT")
+            .setView(box)
+            .setNegativeButton("Done", null)
             .show()
     }
 
@@ -892,7 +1027,17 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // ----- left tool strip -----
         t2x = chip("1.4x") {
             cam.cancelZoomPull()
-            cam.setZoom(if (cam.zoom >= 1.35f) 1f else 1.4f)
+            val nextZoom = if (cam.zoom >= 1.35f) 1f else 1.4f
+            cam.setZoom(nextZoom)
+            // The quick preset adds still-photo effects only. Video remains a clean 1.4x crop.
+            if (cfg.mode == 1 && nextZoom > 1f) {
+                cfg.portraitPhotoModeEnabled = true
+                cfg.portraitBlurPercent = 80
+                cfg.bokehEnhancementEnabled = true
+                cfg.bokehStrength = 60
+                cfgDirty = true
+                toast("Photo portrait 80% · bokeh 60% enabled")
+            }
         }
         tTorch = chip("\u26A1") { if (cfg.mode == 1) cycleFlash() else cam.toggleTorch() }
         tTorch.textSize = 18f
