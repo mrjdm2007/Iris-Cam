@@ -76,7 +76,7 @@ class CameraController(
         fun onPreviewSize(w: Int, h: Int)
         fun onRecording(on: Boolean)
         fun onFocusMoved(fraction: Float)
-        fun onFaceDetected(detected: Boolean)
+        fun onFaceDetected(faceCount: Int)
         fun onStateChanged()
         fun onZoomChanged(z: Float)
         fun onBusy(busy: Boolean)
@@ -249,7 +249,7 @@ class CameraController(
     private var faceRegion: MeteringRectangle? = null
     @Volatile
     private var detectedFaceCount = 0
-    private var lastFacePresence = false
+    private var lastFaceCount = -1
 
     private val highSpeed get() = cfg.mode == 0 && cfg.fps > 60
 
@@ -1267,10 +1267,10 @@ class CameraController(
             last = now
             val faces = res.get(CaptureResult.STATISTICS_FACES) ?: emptyArray()
             detectedFaceCount = faces.size
-            val hasFace = faces.isNotEmpty()
-            if (hasFace != lastFacePresence) {
-                lastFacePresence = hasFace
-                handler.post { ui.onFaceDetected(hasFace) }
+            if (faces.size != lastFaceCount) {
+                lastFaceCount = faces.size
+                val faceCount = faces.size
+                handler.post { ui.onFaceDetected(faceCount) }
             }
             if (!cfg.faceAf) return
             val a = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
