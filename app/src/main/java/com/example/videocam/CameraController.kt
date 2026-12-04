@@ -76,6 +76,7 @@ class CameraController(
         fun onPreviewSize(w: Int, h: Int)
         fun onRecording(on: Boolean)
         fun onFocusMoved(fraction: Float)
+        fun onFaceDetected(detected: Boolean)
         fun onStateChanged()
         fun onZoomChanged(z: Float)
         fun onBusy(busy: Boolean)
@@ -104,6 +105,7 @@ class CameraController(
         val contrast: Int,
         val portraitPhotoMode: Boolean,
         val portraitBlurPercent: Int,
+        val detectedFaceCount: Int,
         val bokehEnhancement: Boolean,
         val bokehStrength: Int,
         val bokehGlow: Int,
@@ -245,6 +247,9 @@ class CameraController(
     private var afRegion: MeteringRectangle? = null
     @Volatile
     private var faceRegion: MeteringRectangle? = null
+    @Volatile
+    private var detectedFaceCount = 0
+    private var lastFacePresence = false
 
     private val highSpeed get() = cfg.mode == 0 && cfg.fps > 60
 
@@ -1230,7 +1235,7 @@ class CameraController(
         }
 
         // ----- face detection for face-priority AF -----
-        if (cfg.faceAf && faceAfSupported) {
+        if (faceAfSupported) {
             b.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE)
         }
 
@@ -1256,13 +1261,20 @@ class CameraController(
                 }
             }
             liveFocus = res.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: -1f
-            if (!(cfg.faceAf && faceAfSupported)) return
+            if (!faceAfSupported) return
             val now = SystemClock.elapsedRealtime()
             if (now - last < 400) return
             last = now
+            val faces = res.get(CaptureResult.STATISTICS_FACES) ?: emptyArray()
+            detectedFaceCount = faces.size
+            val hasFace = faces.isNotEmpty()
+            if (hasFace != lastFacePresence) {
+                lastFacePresence = hasFace
+                handler.post { ui.onFaceDetected(hasFace) }
+            }
+            if (!cfg.faceAf) return
             val a = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
-            val face = res.get(CaptureResult.STATISTICS_FACES)
-                ?.maxByOrNull { it.bounds.width() * it.bounds.height() }
+            val face = faces.maxByOrNull { it.bounds.width() * it.bounds.height() }
             val old = faceRegion
             if (face == null) {
                 if (old != null) {
@@ -1531,7 +1543,7 @@ class CameraController(
                 b.set(CaptureRequest.TONEMAP_CURVE, TonemapCurve(pts, pts, pts))
             }
         }
-        if (!capture && cfg.faceAf && faceAfSupported) {
+        if (!capture && faceAfSupported) {
             b.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE)
         }
         if (capture) {
@@ -1819,7 +1831,7 @@ class CameraController(
                 cfg.cameraId, fmt, chars, needRotation(), cfg.photoQuality, reqs.size,
                 cfg.bw, cfg.flat && !cfg.bw, cfg.photoLook, bracket != null, false, cfg.glow, cfg.blue,
                 cfg.filterId, cfg.photoFilterIntensity, (cfg.photoContrastByLens[cfg.cameraId] ?: 40).coerceIn(0, 100),
-                cfg.portraitPhotoModeEnabled, cfg.portraitBlurPercent.coerceIn(0, 100),
+                cfg.portraitPhotoModeEnabled, cfg.portraitBlurPercent.coerceIn(0, 100), detectedFaceCount,
                 cfg.bokehEnhancementEnabled, cfg.bokehStrength.coerceIn(0, 100),
                 cfg.bokehGlow.coerceIn(0, 100), cfg.bokehShape.coerceIn(0, 3),
                 cfg.rgbRed, cfg.rgbGreen, cfg.rgbBlue, store.trim(cfg.cameraId), if (bracket != null) 8f else 1f
@@ -1942,7 +1954,7 @@ class CameraController(
         }
         if (sh.portraitPhotoMode && sh.portraitBlurPercent > 0) {
             val blurred = runCatching {
-                PhotoPortraitBlur.apply(out, sh.portraitBlurPercent, detectedFaceCount = 1)
+                PhotoPortraitBlur.apply(out, sh.portraitBlurPercent, detectedFaceCount = sh.detectedFaceCount)
             }.getOrNull()
             if (blurred != null) {
                 out.recycle()

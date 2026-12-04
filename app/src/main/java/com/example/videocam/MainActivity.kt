@@ -212,6 +212,15 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private var expSliderManual: Boolean? = null
     private var cfgDirty = false
     private var lastSliderHapticMs = 0L
+    private data class PhotoEffectState(
+        val portraitEnabled: Boolean, val portraitPercent: Int,
+        val bokehEnabled: Boolean, val bokehStrength: Int
+    )
+    private var oneFourPresetActive = false
+    private var oneFourPreviousEffects: PhotoEffectState? = null
+    private var facePromptShownForCurrentPresence = false
+    private var facePortraitPreviousEffects: PhotoEffectState? = null
+    private var facePortraitExpiry: Runnable? = null
     private var countdown = 0
     private var askedPerms = false
     private var lastClip: Uri? = null
@@ -474,6 +483,45 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+
+    private fun currentPhotoEffects() = PhotoEffectState(
+        cfg.portraitPhotoModeEnabled, cfg.portraitBlurPercent,
+        cfg.bokehEnhancementEnabled, cfg.bokehStrength
+    )
+
+    private fun restorePhotoEffects(state: PhotoEffectState) {
+        cfg.portraitPhotoModeEnabled = state.portraitEnabled
+        cfg.portraitBlurPercent = state.portraitPercent
+        cfg.bokehEnhancementEnabled = state.bokehEnabled
+        cfg.bokehStrength = state.bokehStrength
+        cfgDirty = true
+        refreshUi()
+    }
+
+    private fun showFacePortraitPrompt() {
+        if (cfg.mode != 1 || oneFourPresetActive || cfg.portraitPhotoModeEnabled) return
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Face detected")
+            .setMessage("Enable Portrait Blur at 70% for the next 5 minutes?")
+            .setNegativeButton("Not now", null)
+            .setPositiveButton("Enable for 5 min") { _, _ ->
+                facePortraitExpiry?.let { ui.removeCallbacks(it) }
+                facePortraitPreviousEffects = currentPhotoEffects()
+                cfg.portraitPhotoModeEnabled = true
+                cfg.portraitBlurPercent = 70
+                cfgDirty = true
+                val expiry = Runnable {
+                    facePortraitPreviousEffects?.let { restorePhotoEffects(it) }
+                    facePortraitPreviousEffects = null
+                    facePortraitExpiry = null
+                    toast("Temporary portrait mode ended")
+                }
+                facePortraitExpiry = expiry
+                ui.postDelayed(expiry, 5 * 60 * 1000L)
+                toast("Portrait Blur enabled · 70% · 5 minutes")
+            }
+            .show()
+    }
 
     private fun lp(w: Int, h: Int, g: Int, l: Int = 0, t: Int = 0, r: Int = 0, b: Int = 0) =
         FrameLayout.LayoutParams(w, h, g).apply { setMargins(l, t, r, b) }
@@ -1027,17 +1075,28 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // ----- left tool strip -----
         t2x = chip("1.4x") {
             cam.cancelZoomPull()
-            val nextZoom = if (cam.zoom >= 1.35f) 1f else 1.4f
-            cam.setZoom(nextZoom)
-            // The quick preset adds still-photo effects only. Video remains a clean 1.4x crop.
-            if (cfg.mode == 1 && nextZoom > 1f) {
-                cfg.portraitPhotoModeEnabled = true
-                cfg.portraitBlurPercent = 80
-                cfg.bokehEnhancementEnabled = true
-                cfg.bokehStrength = 60
-                cfgDirty = true
-                toast("Photo portrait 80% · bokeh 60% enabled")
+            val turningOff = cam.zoom >= 1.35f
+            val nextZoom = if (turningOff) 1f else 1.4f
+            if (cfg.mode == 1) {
+                if (turningOff) {
+                    oneFourPreviousEffects?.let { restorePhotoEffects(it) }
+                    oneFourPreviousEffects = null
+                    oneFourPresetActive = false
+                    toast("1.4x preset off · previous photo effects restored")
+                } else {
+                    if (!oneFourPresetActive) {
+                        oneFourPreviousEffects = currentPhotoEffects()
+                        oneFourPresetActive = true
+                    }
+                    cfg.portraitPhotoModeEnabled = true
+                    cfg.portraitBlurPercent = 80
+                    cfg.bokehEnhancementEnabled = true
+                    cfg.bokehStrength = 60
+                    cfgDirty = true
+                    toast("1.4x preset · portrait 80% · bokeh 60%")
+                }
             }
+            cam.setZoom(nextZoom)
         }
         tTorch = chip("\u26A1") { if (cfg.mode == 1) cycleFlash() else cam.toggleTorch() }
         tTorch.textSize = 18f
@@ -3687,6 +3746,17 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     override fun onPhotoSaved(uri: Uri?) {
         loadLatestClip()
+    }
+
+    override fun onFaceDetected(detected: Boolean) {
+        if (!detected) {
+            facePromptShownForCurrentPresence = false
+            return
+        }
+        if (cfg.mode == 1 && !facePromptShownForCurrentPresence) {
+            facePromptShownForCurrentPresence = true
+            if (!oneFourPresetActive && !cfg.portraitPhotoModeEnabled) showFacePortraitPrompt()
+        }
     }
 
     override fun onFocusMoved(fraction: Float) {
