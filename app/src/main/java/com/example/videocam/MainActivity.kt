@@ -417,6 +417,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
         oriListener.disable()
         stopMonitor() // release the Wi-Fi/ADB monitor server when the app leaves the foreground
         tap?.stop() // stop again after stopMonitor updates audio state; never leave mic capture running in background
+        // Temporary photo effects must never become the user's saved defaults.
+        facePortraitExpiry?.let { ui.removeCallbacks(it) }
+        val temporaryBaseline = facePortraitPreviousEffects ?: oneFourPreviousEffects
+        if (temporaryBaseline != null) restorePhotoEffects(temporaryBaseline)
+        facePortraitExpiry = null
+        facePortraitPreviousEffects = null
+        oneFourPreviousEffects = null
+        oneFourPresetActive = false
         if (cfgDirty) store.save("last", cfg)
         cam.stop()
         super.onPause()
@@ -511,7 +519,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 cfg.portraitBlurPercent = 70
                 cfgDirty = true
                 val expiry = Runnable {
-                    facePortraitPreviousEffects?.let { restorePhotoEffects(it) }
+                    facePortraitPreviousEffects?.let { previous ->
+                        if (oneFourPresetActive) oneFourPreviousEffects = previous
+                        else restorePhotoEffects(previous)
+                    }
                     facePortraitPreviousEffects = null
                     facePortraitExpiry = null
                     toast("Temporary portrait mode ended")
@@ -1075,7 +1086,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // ----- left tool strip -----
         t2x = chip("1.4x") {
             cam.cancelZoomPull()
-            val turningOff = cam.zoom >= 1.35f
+            val turningOff = if (cfg.mode == 1) oneFourPresetActive else cam.zoom >= 1.35f
             val nextZoom = if (turningOff) 1f else 1.4f
             if (cfg.mode == 1) {
                 if (turningOff) {
