@@ -1034,7 +1034,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
             visibility = View.GONE
             setOnClickListener { confirmFacePortraitMode() }
         }
-        root.addView(facePrompt, lp(WRAP, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, 0, 0, dp(88)))
         root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, orr, ob ->
             if (r - l != orr - ol || b - t != ob - ot) root.post { relayoutPreview() }
         }
@@ -1147,6 +1146,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                         oneFourPresetActive = true
                     }
                     hideFacePortraitPrompt()
+                    faceEffectsActive = false
                     cfg.portraitPhotoModeEnabled = true
                     cfg.portraitBlurPercent = 80
                     cfg.bokehEnhancementEnabled = true
@@ -1443,6 +1443,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER))
         }
         root.addView(transitionCover, lp(MATCH, MATCH, Gravity.CENTER))
+        root.addView(facePrompt, lp(WRAP, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, 0, 0, dp(88)))
         setContentView(root)
     }
 
