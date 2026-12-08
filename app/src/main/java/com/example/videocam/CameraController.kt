@@ -53,8 +53,15 @@ import android.view.TextureView
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation
+import com.google.mlkit.vision.segmentation.subject.SubjectSegmenter
+import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
@@ -74,14 +81,21 @@ class CameraController(
         fun onMessage(msg: String)
         fun onReady()
         fun onPreviewSize(w: Int, h: Int)
+
+        /** Frames were lost while recording ([count] since the last call). */
+        fun onFrameDrop(count: Int) {}
+
+        /** The preview switched between the GPU renderer and the plain TextureView (so the look must be re-applied). */
+        fun onPreviewGl(active: Boolean) {}
         fun onRecording(on: Boolean)
         fun onFocusMoved(fraction: Float)
-        fun onFaceDetected(faceCount: Int)
         fun onStateChanged()
         fun onZoomChanged(z: Float)
         fun onBusy(busy: Boolean)
+        fun onPhotoCaptured()
         fun onPhotoSaved(uri: Uri?)
         fun onLongExposure(sec: Int)
+        fun onActivePhysicalLensChanged(id: String)
     }
 
     private class Output(val uri: Uri, val pfd: ParcelFileDescriptor)
@@ -103,23 +117,28 @@ class CameraController(
         val filterId: Int,
         val filterIntensity: Int,
         val contrast: Int,
+        val rgbRed: Int,
+        val rgbGreen: Int,
+        val rgbBlue: Int,
+        val backgroundColorShift: Boolean,
+        val backgroundHueShift: Int,
+        val backgroundSaturation: Int,
+        val backgroundTemperature: Int,
         val portraitPhotoMode: Boolean,
         val portraitBlurPercent: Int,
-        val detectedFaceCount: Int,
         val bokehEnhancement: Boolean,
         val bokehStrength: Int,
         val bokehGlow: Int,
         val bokehShape: Int,
-        val rgbRed: Int,
-        val rgbGreen: Int,
-        val rgbBlue: Int,
-        val rawTrim: Trim,
+        val autoPortraitConfirmed: Boolean,
         val hdrFactor: Float = 1f
     ) {
         var image: Image? = null // RAW only
         var result: TotalCaptureResult? = null
         val jpegs = ArrayList<ByteArray>()
         var started = false
+        var detectedFaceCount: Int = 0
+        var completedResults: Int = 0
     }
 
     private class ScenePlan(val expNs: Long, val iso: Int, val frames: Int)
@@ -143,11 +162,17 @@ class CameraController(
 
     private lateinit var chars: CameraCharacteristics
     private var map: StreamConfigurationMap? = null
-    private val latestCaptureResults = java.util.concurrent.ConcurrentHashMap<String, TotalCaptureResult>()
 
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var previewSurface: Surface? = null
+
+    /** Live preview look / peaking / false-colour settings, drawn by [PreviewRenderer] on the GPU. */
+    val grade = PreviewGrade()
+    private var previewGl: PreviewRenderer? = null
+
+    /** True while the preview is drawn by the GPU renderer (otherwise the old CPU preview paths are used). */
+    val previewGlActive: Boolean get() = previewGl != null
     private var recSurface: Surface? = null
     private var recorder: MediaRecorder? = null
     private var out: Output? = null
@@ -164,10 +189,29 @@ class CameraController(
     private var lastPreview = Size(1920, 1080)
     private var reader: ImageReader? = null
     private var shot: Shot? = null
+    @Volatile private var lastCaptureStartedAt = 0L
+    val captureCooldownActive: Boolean
+        get() = SystemClock.elapsedRealtime() - lastCaptureStartedAt < 2_000L
+
+    @Volatile
+    private var autoPortraitConsentUntilMs = 0L
+
+    fun confirmAutoPortraitForFiveMinutes() {
+        autoPortraitConsentUntilMs = SystemClock.elapsedRealtime() + 5 * 60 * 1000L
+    }
+
+    fun hasValidAutoPortraitConfirmation(): Boolean =
+        SystemClock.elapsedRealtime() < autoPortraitConsentUntilMs
     private var warnedLens: String? = null
     private val procExec = Executors.newSingleThreadExecutor()
+    private val subjectSegmenter by lazy<SubjectSegmenter> {
+        SubjectSegmentation.getClient(
+            SubjectSegmenterOptions.Builder().enableForegroundConfidenceMask().build()
+        )
+    }
     private val lock = Any()
     private var crop: CropRenderer? = null
+    @Volatile private var activePhysicalLensId: String? = null
     private val jobCount = java.util.concurrent.atomic.AtomicInteger(0)
 
     @Volatile
@@ -228,6 +272,9 @@ class CameraController(
     var liveIso = 0
         private set
     @Volatile
+    var liveFaceCount = 0
+        private set
+    @Volatile
     var liveShutterDenom = 0
         private set
     @Volatile
@@ -247,10 +294,6 @@ class CameraController(
     private var afRegion: MeteringRectangle? = null
     @Volatile
     private var faceRegion: MeteringRectangle? = null
-    @Volatile
-    private var detectedFaceCount = 0
-    @Volatile
-    private var lastFaceCount = -1
 
     private val highSpeed get() = cfg.mode == 0 && cfg.fps > 60
 
@@ -261,114 +304,11 @@ class CameraController(
             }
 
             override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
-            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean = true
+            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                releasePreviewGl()
+                return true
+            }
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
-        }
-    }
-
-    /**
-     * Device-reported Camera2 calibration metadata for one selected camera.
-     * This is metadata diagnostics, not a laboratory spectral sensitivity measurement.
-     */
-    fun sensorDiagnosticsJson(id: String): String {
-        require(id in cameraIds) { "Camera $id is not available on this device" }
-        val c = manager.getCameraCharacteristics(id)
-        val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
-        val result = latestCaptureResults[id]
-        val root = org.json.JSONObject()
-        root.put("schema", "iris-cam-camera-sensor-diagnostics-v3")
-        root.put("capturedAt", java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", java.util.Locale.US).format(java.util.Date()))
-        root.put("device", org.json.JSONObject()
-            .put("manufacturer", Build.MANUFACTURER)
-            .put("brand", Build.BRAND)
-            .put("model", Build.MODEL)
-            .put("device", Build.DEVICE)
-            .put("androidRelease", Build.VERSION.RELEASE)
-            .put("sdkInt", Build.VERSION.SDK_INT)
-            .put("fingerprint", Build.FINGERPRINT))
-        root.put("camera", org.json.JSONObject()
-            .put("cameraId", id)
-            .put("cameraLabel", cameraLabel(id))
-            .put("lensFacing", c.get(CameraCharacteristics.LENS_FACING) ?: org.json.JSONObject.NULL)
-            .put("focalLengthsMm", c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.let { values ->
-                org.json.JSONArray().apply { values.forEach { put(it.toDouble()) } }
-            } ?: org.json.JSONObject.NULL)
-            .put("physicalSensorSizeMm", c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.let {
-                org.json.JSONArray().put(it.width.toDouble()).put(it.height.toDouble())
-            } ?: org.json.JSONObject.NULL)
-            .put("pixelArraySize", c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)?.let {
-                org.json.JSONObject().put("width", it.width).put("height", it.height)
-            } ?: org.json.JSONObject.NULL)
-            .put("activeArray", c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)?.toString() ?: org.json.JSONObject.NULL))
-        root.put("sensor", org.json.JSONObject()
-            .put("colorFilterArrangement", c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: org.json.JSONObject.NULL)
-            .put("whiteLevel", c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: org.json.JSONObject.NULL)
-            .put("blackLevelPattern", c.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.let { p ->
-                org.json.JSONArray().apply { for (i in 0..3) put(p.getOffsetForIndex(i % 2, i / 2)) }
-            } ?: org.json.JSONObject.NULL)
-            .put("sensitivityRange", c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.let {
-                org.json.JSONArray().put(it.lower).put(it.upper)
-            } ?: org.json.JSONObject.NULL)
-            .put("exposureTimeRangeNs", c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.let {
-                org.json.JSONArray().put(it.lower).put(it.upper)
-            } ?: org.json.JSONObject.NULL)
-            .put("referenceIlluminant1", c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1) ?: org.json.JSONObject.NULL)
-            .put("referenceIlluminant2", c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2) ?: org.json.JSONObject.NULL)
-            .put("rawCapability", caps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW))
-            .put("manualSensorCapability", caps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR))
-            .put("capabilityValues", org.json.JSONArray().apply { caps.forEach { put(it) } }))
-        root.put("calibrationMatrices", org.json.JSONObject()
-            .put("colorTransform1", transformJson(c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)))
-            .put("colorTransform2", transformJson(c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2)))
-            .put("calibrationTransform1", transformJson(c.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1)))
-            .put("calibrationTransform2", transformJson(c.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2)))
-            .put("forwardMatrix1", transformJson(c.get(CameraCharacteristics.SENSOR_FORWARD_MATRIX1)))
-            .put("forwardMatrix2", transformJson(c.get(CameraCharacteristics.SENSOR_FORWARD_MATRIX2))))
-        val live = org.json.JSONObject().put("available", result != null)
-        if (result != null) {
-            live.put("sensorSensitivityIso", result.get(CaptureResult.SENSOR_SENSITIVITY) ?: org.json.JSONObject.NULL)
-            live.put("exposureTimeNs", result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: org.json.JSONObject.NULL)
-            live.put("colorCorrectionMode", result.get(CaptureResult.COLOR_CORRECTION_MODE) ?: org.json.JSONObject.NULL)
-            live.put("colorCorrectionTransform", transformJson(result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)))
-            live.put("colorCorrectionGains", result.get(CaptureResult.COLOR_CORRECTION_GAINS)?.let {
-                org.json.JSONArray().put(it.red.toDouble()).put(it.greenEven.toDouble()).put(it.greenOdd.toDouble()).put(it.blue.toDouble())
-            } ?: org.json.JSONObject.NULL)
-            live.put("awbMode", result.get(CaptureResult.CONTROL_AWB_MODE) ?: org.json.JSONObject.NULL)
-            live.put("awbState", result.get(CaptureResult.CONTROL_AWB_STATE) ?: org.json.JSONObject.NULL)
-            live.put("neutralColorPoint", result.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)?.let {
-                rationalArrayJson(it)
-            } ?: org.json.JSONObject.NULL)
-            live.put("greenSplit", result.get(CaptureResult.SENSOR_GREEN_SPLIT) ?: org.json.JSONObject.NULL)
-        }
-        root.put("latestSelectedCameraCaptureResult", live)
-        root.put("notes", org.json.JSONArray()
-            .put("Optional Camera2 metadata keys may be absent on this device.")
-            .put("Live values are from the most recently completed preview result while this camera ID was selected.")
-            .put("This report does not measure spectral response or replace a colour-chart validation."))
-        return root.toString(2)
-    }
-
-    private fun rationalArrayJson(values: Array<android.util.Rational>): org.json.JSONArray =
-        org.json.JSONArray().apply {
-            values.forEach { value ->
-                put(org.json.JSONObject()
-                    .put("numerator", value.numerator)
-                    .put("denominator", value.denominator)
-                    .put("value", value.numerator.toDouble() / value.denominator.toDouble()))
-            }
-        }
-
-    private fun transformJson(transform: android.hardware.camera2.params.ColorSpaceTransform?): org.json.JSONArray? {
-        if (transform == null) return null
-        val elements = Array(9) { android.util.Rational(0, 1) }
-        transform.copyElements(elements, 0)
-        return org.json.JSONArray().apply {
-            elements.forEach { value ->
-                put(org.json.JSONObject()
-                    .put("numerator", value.numerator)
-                    .put("denominator", value.denominator)
-                    .put("value", value.numerator.toDouble() / value.denominator.toDouble()))
-            }
         }
     }
 
@@ -491,7 +431,7 @@ class CameraController(
         (map?.getOutputSizes(MediaRecorder::class.java) ?: map?.getOutputSizes(SurfaceTexture::class.java))
             ?.let { all.addAll(it) }
         map?.highSpeedVideoSizes?.let { all.addAll(it) }
-        sizes = all.filter { it.width * 9 == it.height * 16 && it.height in 720..2160 }
+        sizes = all.filter { it.width * 9 == it.height * 16 && it.height in 1080..2160 }
             .sortedByDescending { it.width * it.height }
 
         val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
@@ -540,11 +480,14 @@ class CameraController(
 
     private fun validateConfig() {
         val s = sizes.firstOrNull { it.width == cfg.width && it.height == cfg.height }
+            ?: sizes.firstOrNull { it.height == 1080 }
             ?: sizes.firstOrNull { it.height <= 2160 }
             ?: sizes.firstOrNull()
             ?: Size(1920, 1080)
         cfg.width = s.width
         cfg.height = s.height
+        // A rendered output height only makes sense below the camera size (and not for high-speed video).
+        if (cfg.outH >= s.height || cfg.fps > 60) cfg.outH = 0
         fpsList = fpsFor(s)
         if (cfg.fps !in fpsList) cfg.fps = fpsList.lastOrNull { it <= 30 } ?: fpsList.first()
         cfg.iso = cfg.iso.coerceIn(isoRange.lower, isoRange.upper)
@@ -569,7 +512,7 @@ class CameraController(
     fun shutterOptions(): List<Int> {
         val er = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
         if (cfg.mode == 1) {
-            return listOf(1, 2, 4, 8, 15, 30, 60, 100, 125, 250, 500, 1000, 2000, 4000, 8000).filter { d ->
+            return listOf(1, 2, 4, 8, 15, 20, 30, 60, 100, 125, 250, 500, 1000, 2000, 4000, 8000).filter { d ->
                 val ns = 1e9 / d
                 er == null || (ns >= er.lower && ns <= er.upper)
             }
@@ -610,22 +553,23 @@ class CameraController(
     /** Size of the recorded file. */
     fun outSize(): Size {
         val r = effRatio()
-        if (r == 0) return if (cfg.portrait) Size(cfg.height, cfg.width) else Size(cfg.width, cfg.height)
-        return Size(cfg.width, min(Ratios.heightFor(cfg.width, r), cfg.height))
+        // Rendered output (1440p / 3K from a larger camera size): same 16:9 picture, scaled by the GPU.
+        val bh = if (cfg.outH in 1 until cfg.height) cfg.outH else cfg.height
+        val bw = if (bh == cfg.height) cfg.width else ((bh * 16 / 9) / 2) * 2
+        if (r == 0) return if (cfg.portrait) Size(bh, bw) else Size(bw, bh)
+        return Size(bw, min(Ratios.heightFor(bw, r), bh))
     }
 
     // ---------- lifecycle ----------
 
     fun start() {
         if (released) return
-        lastFaceCount = -1
         started = true
         if (device == null && tv.isAvailable) openCamera()
     }
 
     fun stop() {
         started = false
-        lastFaceCount = -1
         rackAnim?.cancel()
         cancelZoomPull()
         if (recording) stopRecording()
@@ -635,6 +579,7 @@ class CameraController(
         device = null
         previewSurface?.release()
         previewSurface = null
+        releasePreviewGl()
     }
 
     /**
@@ -682,6 +627,7 @@ class CameraController(
     }
 
     private fun openCamera() {
+        activePhysicalLensId = null
         if (cameraIds.isEmpty()) {
             ui.onMessage("No usable camera found")
             return
@@ -801,7 +747,37 @@ class CameraController(
             rec.setVideoFrameRate(cfg.fps)
             val os = outSize()
             val cropIt = effRatio() > 0
-            rec.setVideoSize(os.width, os.height)
+            // When GL is active in portrait mode, rotate the camera's landscape buffer
+            // into a real portrait-sized encoder surface. Do not depend on MP4 rotation
+            // metadata: some playback/inspection paths ignore it for Surface-input recordings.
+            val initialPhysicalId = activePhysicalLensId
+        val initialRgb = initialPhysicalId?.let { cfg.rgbByLens[it]?.split(',')?.mapNotNull { value -> value.trim().toIntOrNull() } }
+        val gradeRed = initialRgb?.getOrNull(0)?.coerceIn(0, 200) ?: cfg.rgbRed
+        val gradeGreen = initialRgb?.getOrNull(1)?.coerceIn(0, 200) ?: cfg.rgbGreen
+        val gradeBlue = initialRgb?.getOrNull(2)?.coerceIn(0, 200) ?: cfg.rgbBlue
+        val gradeLensId = initialPhysicalId ?: cfg.cameraId
+        val sensorOut = cfg.sensorOutput
+        // Portrait video records without a look.
+        val pvEligible = portraitVideoActive()
+        val fId = if (sensorOut || pvEligible) 0 else cfg.filterId
+        val rgbActive = !sensorOut && (gradeRed != 100 || gradeGreen != 100 || gradeBlue != 100)
+            val videoContrast = if (sensorOut) 0 else (cfg.videoContrastByLens[gradeLensId] ?: cfg.videoContrast).coerceIn(0, 100)
+            val renderedOut = cfg.outH in 1 until cfg.height
+            if (cfg.portraitVideo && !pvEligible) {
+                ui.onMessage("Portrait video works up to 4K at 30 fps, or 1080p at 60 fps; recording without it.")
+            } else if (portraitLean()) {
+                ui.onMessage("Portrait video at this size/frame rate: stabilization and noise reduction are switched off.")
+            }
+            val useGlRenderer = cropIt || fId > 0 || cfg.portrait || rgbActive || videoContrast > 0 ||
+                renderedOut || pvEligible
+            // outSize() already returns swapped dimensions for gyro-selected portrait mode.
+            // Keep the GL input in sensor landscape dimensions and the encoder target portrait.
+            val portraitOutput = cfg.portrait && !cropIt
+            val recorderSize = os
+            if (portraitOutput && recorderSize.width >= recorderSize.height) {
+                throw IllegalStateException("Portrait GL recording requires portrait encoder dimensions")
+            }
+            rec.setVideoSize(recorderSize.width, recorderSize.height)
             rec.setVideoEncoder(
                 if (cfg.hevc) MediaRecorder.VideoEncoder.HEVC else MediaRecorder.VideoEncoder.H264
             )
@@ -811,12 +787,9 @@ class CameraController(
                 rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 findMic()?.let { rec.setPreferredDevice(it) }
             }
-            // The GL renderer writes physically upright frames, so don't add rotation metadata.
-            // Without the renderer, let MediaRecorder carry the device orientation as metadata.
-            val hasRgb = cfg.rgbRed != 100 || cfg.rgbGreen != 100 || cfg.rgbBlue != 100
-            val videoContrast = (cfg.videoContrastByLens[cfg.cameraId] ?: 0).coerceIn(0, 100)
-            val useGlRenderer = cropIt || cfg.filterId > 0 || cfg.portrait || hasRgb || videoContrast > 0
-            rec.setOrientationHint(if (useGlRenderer) 0 else orientationHint())
+            // GL portrait output is physically upright and already has portrait dimensions.
+            // Keep metadata at zero to prevent players applying a second rotation.
+            rec.setOrientationHint(if (cropIt || portraitOutput) 0 else orientationHint())
             rec.setMaxFileSize(SPLIT_BYTES)
             rec.setOnInfoListener { mr, what, _ -> onRecorderInfo(mr, what) }
             rec.setOnErrorListener { mr, what, extra ->
@@ -829,16 +802,33 @@ class CameraController(
             recorder = rec
             if (useGlRenderer) {
                 val rot = tv.display?.rotation ?: Surface.ROTATION_90
-                val matrix = Look.videoFilterMatrix(
-                    cfg.filterId, cfg.filterIntensity, cfg.rgbRed, cfg.rgbGreen, cfg.rgbBlue, videoContrast
-                )
+                val matrix = if (fId > 0 || rgbActive) Look.videoFilterMatrix(
+                    fId, cfg.filterIntensity, gradeRed, gradeGreen, gradeBlue
+                ) else null
                 crop = CropRenderer(
-                    rec.surface, os.width, os.height, cfg.width, cfg.height, rot,
+                    rec.surface, recorderSize.width, recorderSize.height, cfg.width, cfg.height, rot,
                     fullFrame = !cropIt, filterMatrix = matrix,
-                    effectId = if (cfg.filterId > 0) cfg.filterId else 0,
+                    effectId = if (fId > 0) fId else 0,
                     effectStrength = cfg.filterIntensity / 100f,
-                    portraitOutput = cfg.portrait,
-                    portraitRotationDegrees = orientationHint()
+                    contrastStrength = videoContrast / 100f,
+                    // Match workflow #497: rely on SurfaceTexture's upright transform.
+                    portraitOutput = portraitOutput,
+                    // Route GL failures back to the UI thread so a failed portrait frame path
+                    // cannot leave a seemingly active recording that contains frozen/black video.
+                    onRenderError = { reason ->
+                        handler.post {
+                            if (recording) stopRecording()
+                            ui.onMessage("Video rendering failed; recording stopped to avoid a corrupted clip. $reason")
+                        }
+                    },
+                    lut = if (fId > 0) CineLut.get(fId, lutFlat()) else null,
+                    lutStrength = cfg.filterIntensity / 100f,
+                    portraitBlur = if (pvEligible) cfg.portraitVideoBlur / 100f else 0f,
+                    portraitSubject = cfg.portraitVideoSubject,
+                    expectedFps = cfg.fps,
+                    onFrameDrop = { n -> onDropped(n) },
+                    segmentWhen = { recording || (grade.portraitPeak && grade.peak > 0) },
+                    maskSink = { m, w, h -> grade.publishMask(m, w, h) }
                 )
             }
         } catch (e: Exception) {
@@ -874,6 +864,112 @@ class CameraController(
                 if (recording) stopRecording()
             }
         }
+    }
+
+    /** Flat profile (optional). Cinema looks are applied over normal footage unless the flat profile is on. */
+    private fun useFlat(): Boolean = cfg.flat && !cfg.sensorOutput
+
+    private fun flatCurveSupported(): Boolean =
+        ::chars.isInitialized &&
+            chars.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
+                ?.contains(CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE) == true
+
+    /** True when video frames really arrive flat, so a cinema LUT must start by undoing the flat curve. */
+    fun lutFlat(): Boolean = cfg.mode == 0 && useFlat() && flatCurveSupported()
+
+    /** Edge enhancement: 0 = Off, 1 = camera default (left alone), 2 = High quality. */
+    private fun applyEdgeMode(b: CaptureRequest.Builder, level: Int) {
+        when (level) {
+            0 -> pick(
+                b, CaptureRequest.EDGE_MODE, CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES,
+                listOf(CameraMetadata.EDGE_MODE_OFF)
+            )
+            2 -> pick(
+                b, CaptureRequest.EDGE_MODE, CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES,
+                listOf(CameraMetadata.EDGE_MODE_HIGH_QUALITY, CameraMetadata.EDGE_MODE_FAST)
+            )
+            else -> {}
+        }
+    }
+
+    /**
+     * Image > Sensor output: asks the camera for the least processed frames it will give an app
+     * (no chromatic-aberration correction and a plain sRGB tone curve instead of the phone's own).
+     * Noise reduction, edge enhancement and EIS are switched off where they are requested.
+     */
+    private fun applySensorOutputRequest(b: CaptureRequest.Builder) {
+        if (!cfg.sensorOutput) return
+        pick(
+            b, CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+            CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES,
+            listOf(CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_OFF)
+        )
+        val modes = chars.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
+        if (modes?.contains(CameraMetadata.TONEMAP_MODE_PRESET_CURVE) == true) {
+            b.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_PRESET_CURVE)
+            b.set(CaptureRequest.TONEMAP_PRESET_CURVE, CameraMetadata.TONEMAP_PRESET_CURVE_SRGB)
+        }
+    }
+
+    /** Portrait video is on and the format allows it (1080p or below, 30 fps or less). */
+    fun portraitVideoActive(): Boolean {
+        val outH = if (cfg.outH in 1 until cfg.height) cfg.outH else cfg.height
+        // 4K / 3K / 1440p / 1080p at 30 fps, or 1080p at 60 fps
+        return cfg.portraitVideo && cfg.mode == 0 && !highSpeed && outH <= 2160 &&
+            (cfg.fps <= 30 || (cfg.fps <= 60 && outH <= 1080))
+    }
+
+    /** Above 1440p, or at 60 fps, portrait video runs with stabilization and noise reduction fully off to keep up. */
+    fun portraitLean(): Boolean {
+        val outH = if (cfg.outH in 1 until cfg.height) cfg.outH else cfg.height
+        return portraitVideoActive() && (cfg.fps > 30 || outH > 1440)
+    }
+
+    /** Sensor output with "Disable stabilization" ticked. */
+    private fun stabOffForSensor(): Boolean = (cfg.sensorOutput && cfg.sensorDisableStab) || portraitLean()
+
+    private fun releasePreviewGl() {
+        val r = previewGl
+        previewGl = null
+        try {
+            r?.release()
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * The camera's preview target. Normally the GPU preview renderer's input (which draws the look,
+     * focus peaking and false colour onto the TextureView); if that can't be created, or for
+     * constrained high-speed sessions, the TextureView's own surface as before.
+     */
+    private fun makePreviewSurface(st: SurfaceTexture, ps: Size): Surface {
+        releasePreviewGl()
+        if (!highSpeed) {
+            try {
+                // The camera's buffers are rotated to upright by the SurfaceTexture transform while they are
+                // sampled, so the picture drawn onto the TextureView has width and height swapped.
+                val sensor = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+                val swap = sensor == 90 || sensor == 270
+                val outW = if (swap) ps.height else ps.width
+                val outH = if (swap) ps.width else ps.height
+                st.setDefaultBufferSize(outW, outH)
+                val r = PreviewRenderer(st, ps.width, ps.height, grade, outW, outH)
+                val s = r.input
+                if (s != null) {
+                    previewGl = r
+                    // Drop any colour filter left on the TextureView by the plain preview, otherwise the look
+                    // would be applied twice (filter + shader) and the picture looks over-saturated.
+                    ui.onPreviewGl(true)
+                    return s
+                }
+                r.release()
+            } catch (_: Throwable) {
+            }
+        }
+        // Plain preview: the camera writes straight into the TextureView in its own size.
+        st.setDefaultBufferSize(ps.width, ps.height)
+        ui.onPreviewGl(false)
+        return Surface(st)
     }
 
     private fun releaseRecorder() {
@@ -921,6 +1017,7 @@ class CameraController(
         } catch (_: Exception) {
         }
         previewSurface = null
+        releasePreviewGl()
         try {
             reader?.close()
         } catch (_: Exception) {
@@ -1017,7 +1114,7 @@ class CameraController(
         val ps = previewSize()
         lastPreview = ps
         st.setDefaultBufferSize(ps.width, ps.height)
-        val preview = Surface(st)
+        val preview = makePreviewSurface(st, ps)
         previewSurface = preview
         val rs = (crop?.input ?: recorder?.surface) ?: run {
             finishConfiguration()
@@ -1182,7 +1279,7 @@ class CameraController(
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, ns)
             b.set(CaptureRequest.SENSOR_SENSITIVITY, cfg.iso.coerceIn(isoRange.lower, isoRange.upper))
         } else {
-            b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, cfg.ev)
+            b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, effectiveEv())
             if (aeLock && aeLockAvail) b.set(CaptureRequest.CONTROL_AE_LOCK, true)
         }
         if (awbLock && awbLockAvail) b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
@@ -1200,35 +1297,33 @@ class CameraController(
             )
         )
 
-        // Keep the selected noise-reduction behaviour, but disable ISP edge enhancement.
-        // The camera's HIGH_QUALITY edge mode was making video look oversharpened.
+        // Keep the selected noise-reduction behaviour. Edge enhancement follows the Image > Edge
+        // enhancement setting (default Off, as before). Sensor output switches both off.
         pick(
             b, CaptureRequest.NOISE_REDUCTION_MODE,
             CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
-            if (cfg.nrOff) listOf(CameraMetadata.NOISE_REDUCTION_MODE_OFF, CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL)
+            if (cfg.nrOff || (cfg.sensorOutput && cfg.sensorDisableNr) || portraitLean()) listOf(CameraMetadata.NOISE_REDUCTION_MODE_OFF, CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL)
             else listOf(CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY, CameraMetadata.NOISE_REDUCTION_MODE_FAST)
         )
-        pick(
-            b, CaptureRequest.EDGE_MODE, CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES,
-            listOf(CameraMetadata.EDGE_MODE_OFF)
-        )
+        applyEdgeMode(b, if (cfg.sensorOutput) 0 else cfg.edgeLevel)
+        applySensorOutputRequest(b)
 
-        // 0 = Off, 1 = EIS only, 2 = EIS + OIS. Each mode is requested independently.
+        // 0 = Off, 1 = EIS only, 2 = EIS + OIS, 3 = OIS only. Each mode is requested independently.
         pick(
             b, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
             CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION,
-            listOf(if (cfg.stab == 2) CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+            listOf(if ((cfg.stab == 2 || cfg.stab == 3) && !stabOffForSensor()) CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
                 else CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
         )
         pick(
             b, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
             CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
-            listOf(if (cfg.stab >= 1) CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+            listOf(if ((cfg.stab == 1 || cfg.stab == 2) && !stabOffForSensor()) CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
                 else CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
         )
 
-        // Flat profile is opt-in: use the camera tone curve only when explicitly enabled.
-        if (cfg.flat) {
+        // Flat profile: only when switched on (the cinema LUT then undoes this curve first).
+        if (useFlat()) {
             val modes = chars.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
             if (modes?.contains(CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE) == true) {
                 val pts = Look.FLAT_POINTS
@@ -1238,7 +1333,7 @@ class CameraController(
         }
 
         // ----- face detection for face-priority AF -----
-        if (faceAfSupported) {
+        if ((cfg.faceAf || cfg.mode == 1) && faceAfSupported) {
             b.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE)
         }
 
@@ -1253,9 +1348,12 @@ class CameraController(
             r: CaptureRequest,
             res: TotalCaptureResult
         ) {
-            val resultCameraId = r.tag as? String
-            if (resultCameraId != null) latestCaptureResults[resultCameraId] = res
-            if (resultCameraId != null && resultCameraId != cfg.cameraId) return
+            res.get(CaptureResult.SENSOR_TIMESTAMP)?.let { trackSensorDrops(it) }
+            if (cfg.highlightMeter) adjustHighlights()
+            else if (highlightOffset != 0) {
+                highlightOffset = 0
+                handler.post { updateRepeating() }
+            }
             liveIso = res.get(CaptureResult.SENSOR_SENSITIVITY) ?: liveIso
             res.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let {
                 if (it > 0) {
@@ -1264,41 +1362,149 @@ class CameraController(
                 }
             }
             liveFocus = res.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: -1f
-            if (!faceAfSupported) return
-            val now = SystemClock.elapsedRealtime()
-            if (now - last < 400) return
-            last = now
-            val faces = res.get(CaptureResult.STATISTICS_FACES) ?: emptyArray()
-            detectedFaceCount = faces.size
-            if (faces.size != lastFaceCount) {
-                lastFaceCount = faces.size
-                val faceCount = faces.size
-                handler.post { ui.onFaceDetected(faceCount) }
-            }
-            if (!cfg.faceAf) return
-            val a = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
-            val face = faces.maxByOrNull { it.bounds.width() * it.bounds.height() }
-            val old = faceRegion
-            if (face == null) {
-                if (old != null) {
-                    faceRegion = null
-                    handler.post { updateRepeating() }
+            liveFaceCount = res.get(CaptureResult.STATISTICS_FACES)?.size ?: 0
+            if (cfg.cameraId == "5" && Build.VERSION.SDK_INT >= 28) {
+                val physicalId = res.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
+                if (!physicalId.isNullOrBlank() && physicalId != activePhysicalLensId && physicalId in cameraIds) {
+                    activePhysicalLensId = physicalId
+                    val rgb = cfg.rgbByLens[physicalId]?.split(',')?.mapNotNull { it.trim().toIntOrNull() }
+                    val red = rgb?.getOrNull(0)?.coerceIn(0, 200) ?: 100
+                    val green = rgb?.getOrNull(1)?.coerceIn(0, 200) ?: 100
+                    val blue = rgb?.getOrNull(2)?.coerceIn(0, 200) ?: 100
+                    val contrast = (if (cfg.mode == 1) cfg.photoContrastByLens[physicalId] else cfg.videoContrastByLens[physicalId])
+                        ?: if (cfg.mode == 1) cfg.photoContrast else cfg.videoContrast
+                    crop?.updateColorGrade(
+                        Look.videoFilterMatrix(cfg.filterId, cfg.filterIntensity, red, green, blue),
+                        contrast.coerceIn(0, 100) / 100f
+                    )
+                    handler.post { ui.onActivePhysicalLensChanged(physicalId) }
                 }
-                return
             }
-            val fb = face.bounds
-            val rect = Rect(
-                max(fb.left, a.left), max(fb.top, a.top),
-                min(fb.right, a.right - 1), min(fb.bottom, a.bottom - 1)
-            )
-            if (rect.width() <= 0 || rect.height() <= 0) return
-            val moved = old == null ||
-                abs(old.rect.centerX() - rect.centerX()) > a.width() * 0.04 ||
-                abs(old.rect.centerY() - rect.centerY()) > a.height() * 0.04
-            if (moved) {
-                faceRegion = MeteringRectangle(rect, 1000)
-                handler.post { updateRepeating() }
+            // Face-box autofocus was replaced by eye autofocus: the eye tracker sets the AF region
+            // through setEyeFocus() (see below); the face statistics above are only used for the face count.
+        }
+    }
+
+    // ---- frame drops ----
+    private var lastSensorTs = 0L
+    private var dropsInClip = 0
+
+    private fun onDropped(n: Int) {
+        if (recording) {
+            dropsInClip += n
+            ui.onFrameDrop(n)
+        }
+    }
+
+    /** Camera-side drops (used when the recorder is fed straight from the camera; the GPU recorder counts its own). */
+    private fun trackSensorDrops(ts: Long) {
+        val prev = lastSensorTs
+        lastSensorTs = ts
+        if (prev == 0L || !recording || crop != null) return
+        val expected = 1_000_000_000L / cfg.fps.coerceAtLeast(1)
+        val delta = ts - prev
+        if (delta > expected * 3 / 2) onDropped(((delta / expected) - 1).toInt().coerceAtLeast(1))
+    }
+
+    // ---- highlight-weighted metering ----
+    /** Exposure steps taken off by highlight metering (0 or negative). */
+    @Volatile
+    var highlightOffset = 0
+    private var hlLastAdjust = 0L
+    private var hlLastRelax = 0L
+
+    private fun effectiveEv(): Int =
+        (cfg.ev + if (cfg.highlightMeter) highlightOffset else 0).coerceIn(evRange.lower, evRange.upper)
+
+    fun resetHighlightMeter() {
+        highlightOffset = 0
+        hlLastRelax = 0L
+        handler.post { updateRepeating() }
+    }
+
+    /**
+     * Highlight-weighted metering: the preview renderer reports how much of the picture is at white. If more than
+     * about 2% is clipped, exposure comes down a step (two when it is a lot); once almost nothing is clipped it
+     * creeps back up slowly, so the highlights are protected without leaving the picture dark.
+     */
+    private fun adjustHighlights() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - hlLastAdjust < 300) return
+        hlLastAdjust = now
+        val clip = grade.clipFraction
+        if (clip < 0f) return // no statistics (the GPU preview is off)
+        var off = highlightOffset
+        if (clip > 0.02f && off > -9) {
+            off -= if (clip > 0.08f) 2 else 1
+        } else if (clip < 0.0015f && off < 0 && now - hlLastRelax > 2500) {
+            off += 1
+            hlLastRelax = now
+        }
+        off = off.coerceIn(-9, 0)
+        if (off != highlightOffset) {
+            highlightOffset = off
+            handler.post { updateRepeating() }
+        }
+    }
+
+    /** Eye autofocus: point AF at an eye given in view coordinates (0..1). Ignored while focus is manual or tapped. */
+    fun setEyeFocus(nx: Float, ny: Float, sizeFrac: Float = 0.05f) {
+        if (highSpeed || session == null || manualFocus || afRegion != null) return
+        if ((chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) <= 0) return
+        val a = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
+        val sensor = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        val x: Float
+        val y: Float
+        when ((sensor - displayDegrees() + 360) % 360) {
+            180 -> {
+                x = 1f - nx
+                y = 1f - ny
             }
+            90 -> {
+                x = ny
+                y = 1f - nx
+            }
+            270 -> {
+                x = 1f - ny
+                y = nx
+            }
+            else -> {
+                x = nx
+                y = ny
+            }
+        }
+        val ar = lastPreview.width.toFloat() / lastPreview.height
+        val aa = a.width().toFloat() / a.height()
+        val cw = if (ar >= aa) a.width() else (a.height() * ar).toInt()
+        val chh = if (ar >= aa) (a.width() / ar).toInt() else a.height()
+        val left = a.left + (a.width() - cw) / 2
+        val top = a.top + (a.height() - chh) / 2
+        val cx = left + (x * cw).toInt()
+        val cy = top + (y * chh).toInt()
+        // face stage: a box about the size of the face; eye stage: a smaller box on the eye inside the face
+        val half = (a.width() * sizeFrac.coerceIn(0.03f, 0.40f) / 2f).toInt()
+        val r = Rect(
+            max(cx - half, a.left), max(cy - half, a.top),
+            min(cx + half, a.right - 1), min(cy + half, a.bottom - 1)
+        )
+        if (r.width() <= 0 || r.height() <= 0) return
+        val old = faceRegion
+        // only re-aim when the target has really moved (half a box), so autofocus doesn't hunt
+        val thr = maxOf(a.width() * 0.012f, half * 0.5f)
+        val moved = old == null ||
+            abs(old.rect.centerX() - r.centerX()) > thr ||
+            abs(old.rect.centerY() - r.centerY()) > thr ||
+            abs(old.rect.width() - r.width()) > half * 0.6f
+        if (moved) {
+            faceRegion = MeteringRectangle(r, 1000)
+            handler.post { updateRepeating() }
+        }
+    }
+
+    fun clearEyeFocus() {
+        if (faceRegion != null) {
+            faceRegion = null
+            handler.post { updateRepeating() }
         }
     }
 
@@ -1309,9 +1515,6 @@ class CameraController(
         val s = session ?: return
         try {
             val b = currentBuilder() ?: return
-            // Tag each repeating request with the camera ID that produced its frames.
-            // Camera2 may deliver a final callback after a lens switch has begun.
-            b.setTag(cfg.cameraId)
             if (s is CameraConstrainedHighSpeedCaptureSession) {
                 s.setRepeatingBurst(s.createHighSpeedRequestList(b.build()), null, handler)
             } else {
@@ -1344,10 +1547,10 @@ class CameraController(
         // JPEG_R must be saved byte-for-byte to preserve its gain map. If a pixel filter
         // is selected, use ordinary JPEG so the requested look is actually rendered.
         cfg.photoFormat == 3 && ultraHdrAvailable &&
-            cfg.filterId == 0 && !cfg.flat &&
-            !cfg.portraitPhotoModeEnabled && !cfg.bokehEnhancementEnabled &&
-            (cfg.photoContrastByLens[cfg.cameraId] ?: 40).coerceIn(0, 100) == 0 &&
-            cfg.rgbRed == 100 && cfg.rgbGreen == 100 && cfg.rgbBlue == 100 -> ImageFormat.JPEG_R
+            (cfg.sensorOutput || (cfg.filterId == 0 && !cfg.flat && !cfg.backgroundColorShiftEnabled &&
+                (cfg.photoContrastByLens[cfg.cameraId] ?: cfg.photoContrast).coerceIn(0, 100) == 0 &&
+                cfg.rgbRed == 100 && cfg.rgbGreen == 100 && cfg.rgbBlue == 100)) &&
+            !cfg.portraitPhotoModeEnabled && !cfg.bokehEnhancementEnabled -> ImageFormat.JPEG_R
         else -> ImageFormat.JPEG
     }
 
@@ -1364,18 +1567,14 @@ class CameraController(
         if (l.isEmpty()) return Size(4000, 3000)
         l.firstOrNull { it.width == cfg.photoW && it.height == cfg.photoH }?.let { return it }
         if (effMode() == 1 || captureFormat() == ImageFormat.JPEG_R) return l.first()
-        // Default to a fast ~8 MP 4:3 capture and save at that exact pixel size.
-        val target = min(8_000_000L, lensSafeArea)
-        val ok = l.filter { it.width.toLong() * it.height <= target }
-        return ok.firstOrNull { it.width * 3 == it.height * 4 }
-            ?: ok.firstOrNull()
-            ?: l.minByOrNull { kotlin.math.abs(it.width.toLong() * it.height - 8_000_000L) }
-            ?: l.last()
+        // Default to the largest JPEG size reported by the currently selected lens.
+        // Explicit user-selected dimensions above continue to take precedence.
+        return l.first()
     }
 
     private fun previewSizeForPhoto(cap: Size): Size {
-        val maxH = cfg.previewP.coerceIn(480, 1080)
-        val opts = map?.getOutputSizes(SurfaceTexture::class.java)?.filter { it.height <= maxH } ?: emptyList()
+        val maxHeight = cfg.previewP.coerceIn(480, 1080)
+        val opts = map?.getOutputSizes(SurfaceTexture::class.java)?.filter { it.height <= maxHeight } ?: emptyList()
         val ar = cap.width.toFloat() / cap.height
         val same = opts.filter { abs(it.width.toFloat() / it.height - ar) < 0.03f }
         return same.maxByOrNull { it.width * it.height }
@@ -1408,7 +1607,7 @@ class CameraController(
         val ps = previewSizeForPhoto(cap)
         lastPreview = ps
         st.setDefaultBufferSize(ps.width, ps.height)
-        val preview = Surface(st)
+        val preview = makePreviewSurface(st, ps)
         previewSurface = preview
 
         val rd = ImageReader.newInstance(cap.width, cap.height, captureFormat(), 4)
@@ -1451,6 +1650,8 @@ class CameraController(
         }
     }
 
+    private fun photoManualExposure(): Boolean = cfg.photoExposureMode == 2
+
     private fun applyPhotoControls(b: CaptureRequest.Builder, capture: Boolean) {
         if (Build.VERSION.SDK_INT >= 23 && cfg.chromaticAberrationCorrection) {
             // Request real lateral chromatic-aberration correction from the camera ISP.
@@ -1487,7 +1688,7 @@ class CameraController(
 
         // exposure and flash
         val flash = capture && flashAvail && cfg.flashMode != 0
-        if (cfg.manualExposure) {
+        if (photoManualExposure()) {
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
             var ns = (1e9 / cfg.shutterDenom).toLong()
             chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.let { ns = ns.coerceIn(it.lower, it.upper) }
@@ -1502,7 +1703,7 @@ class CameraController(
                     else -> CameraMetadata.CONTROL_AE_MODE_ON
                 }
             )
-            b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, cfg.ev)
+            b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, effectiveEv())
             if (aeLock && aeLockAvail) b.set(CaptureRequest.CONTROL_AE_LOCK, true)
         }
         if (flash && cfg.flashMode == 1) b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_SINGLE)
@@ -1524,7 +1725,7 @@ class CameraController(
                 }
             )
         )
-        val nrLevel = if (cfg.scene in 1..2) 2 else cfg.photoNr
+        val nrLevel = if (cfg.sensorOutput && cfg.sensorDisableNr) 0 else if (cfg.scene in 1..2) 2 else cfg.photoNr
         if (nrLevel == 0) {
             pick(
                 b, CaptureRequest.NOISE_REDUCTION_MODE,
@@ -1538,7 +1739,9 @@ class CameraController(
                 listOf(CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY, CameraMetadata.NOISE_REDUCTION_MODE_FAST)
             )
         }
-        if (!capture && cfg.flat) {
+        applyEdgeMode(b, if (cfg.sensorOutput) 0 else cfg.photoEdgeLevel)
+        applySensorOutputRequest(b)
+        if (!capture && cfg.flat && !cfg.sensorOutput) {
             val modes = chars.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
             if (modes?.contains(CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE) == true) {
                 val pts = Look.FLAT_POINTS
@@ -1546,7 +1749,7 @@ class CameraController(
                 b.set(CaptureRequest.TONEMAP_CURVE, TonemapCurve(pts, pts, pts))
             }
         }
-        if (!capture && faceAfSupported) {
+        if ((cfg.faceAf || cfg.mode == 1) && faceAfSupported) {
             b.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE)
         }
         if (capture) {
@@ -1572,7 +1775,7 @@ class CameraController(
         Build.VERSION.SDK_INT >= 23 &&
             effMode() == 0 &&
             cfg.scene == 0 &&
-            !cfg.manualExposure &&
+            cfg.photoExposureMode == 0 &&
             cfg.flashMode == 0 &&
             zoom <= 1.01f &&
             chars.availableCaptureRequestKeys.contains(CaptureRequest.CONTROL_ENABLE_ZSL)
@@ -1632,9 +1835,17 @@ class CameraController(
         }
         val s = session ?: return
         if (reader == null) return
+        val now = SystemClock.elapsedRealtime()
+        val sinceLastShot = now - lastCaptureStartedAt
+        if (lastCaptureStartedAt != 0L && sinceLastShot < 2_000L) {
+            ui.onMessage("Please wait ${(2_000L - sinceLastShot + 999L) / 1_000L} second before the next photo.")
+            return
+        }
+        lastCaptureStartedAt = now
         busy = true
         ui.onBusy(true)
-        val useFlash = flashAvail && cfg.flashMode != 0 && !cfg.manualExposure && cfg.scene == 0 && effMode() != 2
+        handler.postDelayed({ if (!busy) ui.onBusy(false) }, 2_000L)
+        val useFlash = flashAvail && cfg.flashMode != 0 && cfg.photoExposureMode == 0 && cfg.scene == 0 && effMode() != 2
         if (useFlash) {
             try {
                 val b = buildPhotoPreview() ?: throw IllegalStateException("no preview")
@@ -1681,7 +1892,7 @@ class CameraController(
         if (!manualSensor) return null
         var e0: Long
         var s0: Int
-        if (cfg.manualExposure) {
+        if (photoManualExposure()) {
             e0 = (1e9 / cfg.shutterDenom).toLong()
             s0 = cfg.iso
         } else {
@@ -1699,14 +1910,15 @@ class CameraController(
         val fastMain = cfg.fastMovingObjects && cfg.cameraId == "0"
         val maxFrame = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) ?: er.upper
         val exposureLimit = min(er.upper, maxFrame)
-        val smartIsoActive = cfg.smartIso && !cfg.manualExposure && !allowHighIso && !fastMain
-        // Smart ISO is allowed to lengthen the shutter as far as 1/20 s, but never beyond it.
+        val smartIsoActive = cfg.photoExposureMode == 1 && !fastMain
+        val smartIsoHighAllowed = allowHighIso || smartIsoNeedsHigh()
+        // Smart ISO never lets the shutter fall below 1/33 s. Higher ISO is used when needed.
         val maxExposure = when {
             fastMain -> min(8_000_000L, exposureLimit)
-            smartIsoActive -> min(50_000_000L, exposureLimit)
+            smartIsoActive -> min(30_303_030L, exposureLimit)
             else -> exposureLimit
         }
-        val isoCeiling = if (smartIsoActive) min(500, isoRange.upper).coerceAtLeast(isoRange.lower) else isoRange.upper
+        val isoCeiling = if (smartIsoActive && !smartIsoHighAllowed) min(500, isoRange.upper).coerceAtLeast(isoRange.lower) else isoRange.upper
         val preferredTimes = longArrayOf(e0 / 8L, e0, (e0.toDouble() * 2.0).toLong(), (e0.toDouble() * 8.0).toLong()).map { it.coerceIn(er.lower, maxExposure) }
         val exposures = LongArray(4)
         val sensitivities = IntArray(4)
@@ -1728,32 +1940,50 @@ class CameraController(
         if (awbLockAvail) b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
     }
 
-    /** True when the metered scene needs more than ISO 500 even at the 1/20 s limit. */
-    fun smartIsoNeedsHigh(): Boolean {
-        if (!manualSensor || cfg.manualExposure || !cfg.smartIso || cfg.fastMovingObjects) return false
-        val er = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return false
+    /** Smart ISO is available only when this active camera can enforce ISO <= 500 manually. */
+    val smartIsoSupported: Boolean
+        get() = manualSensor && isoRange.lower <= 500 && isoRange.upper >= 500 &&
+            (chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.upper ?: 0L) > 0L
+
+    private fun smartIsoMaxExposure(): Long {
+        val er = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+            ?: return 0L
         val maxFrame = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) ?: er.upper
-        val maxExposure = min(50_000_000L, min(er.upper, maxFrame))
+        return min(30_303_030L, min(er.upper, maxFrame))
+    }
+
+    /** True when the scene needs ISO above 500 even at the 1/33 s shutter limit. */
+    fun smartIsoNeedsHigh(): Boolean {
+        if (!smartIsoSupported || photoManualExposure() || cfg.photoExposureMode != 1 || cfg.fastMovingObjects) return false
+        val maxExposure = smartIsoMaxExposure()
         val currentIso = liveIso.takeIf { it > 0 } ?: return false
         val currentExposure = liveExpNs.takeIf { it > 0L } ?: return false
-        val targetIso = 500.coerceIn(isoRange.lower, min(500, isoRange.upper).coerceAtLeast(isoRange.lower))
-        val requiredExposure = currentExposure.toDouble() * currentIso / targetIso
+        val baseIso = currentIso.coerceAtMost(500).coerceIn(isoRange.lower, 500)
+        val requiredExposure = currentExposure.toDouble() * currentIso / baseIso
         return requiredExposure > maxExposure.toDouble()
     }
 
     private fun applySmartIsoExposure(b: CaptureRequest.Builder) {
-        if (!manualSensor) return
+        if (!smartIsoSupported) return
         val er = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return
+        val maxExposure = smartIsoMaxExposure()
+        if (maxExposure < er.lower) return
         val currentIso = liveIso.takeIf { it > 0 } ?: 100
         val currentExposure = liveExpNs.takeIf { it > 0L } ?: 33_333_333L
-        val maxFrame = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) ?: er.upper
-        val maxExposure = min(50_000_000L, min(er.upper, maxFrame))
-        val targetIso = currentIso.coerceAtMost(500).coerceIn(isoRange.lower, min(500, isoRange.upper).coerceAtLeast(isoRange.lower))
-        // Lock the still to a metered ISO no higher than 500; use shutter time up to 1/20 s.
-        val targetExposure = (currentExposure.toDouble() * currentIso / targetIso).toLong().coerceIn(er.lower, maxExposure)
+        val baseIso = currentIso.coerceAtMost(500).coerceIn(isoRange.lower, 500)
+        val requiredExposure = currentExposure.toDouble() * currentIso / baseIso
+        val targetExposure = requiredExposure.toLong().coerceIn(er.lower, maxExposure)
+        // At 1/33 s, raise ISO only as far as the metered scene requires.
+        val targetIso = if (requiredExposure > maxExposure.toDouble()) {
+            (currentExposure.toDouble() * currentIso / maxExposure).roundToInt()
+                .coerceIn(isoRange.lower, isoRange.upper)
+        } else {
+            baseIso
+        }
         b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+        b.set(CaptureRequest.CONTROL_AE_LOCK, false)
         b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, targetExposure)
-        b.set(CaptureRequest.SENSOR_FRAME_DURATION, targetExposure.coerceAtLeast(er.lower))
+        b.set(CaptureRequest.SENSOR_FRAME_DURATION, targetExposure.coerceAtLeast(er.lower).coerceAtMost(maxExposure))
         b.set(CaptureRequest.SENSOR_SENSITIVITY, targetIso)
         b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF)
     }
@@ -1785,7 +2015,10 @@ class CameraController(
         try {
             val fmt = captureFormat()
             if (cfg.photoFormat == 3 && ultraHdrAvailable && fmt != ImageFormat.JPEG_R) {
-                handler.post { ui.onMessage("Photo filters are active; using standard JPEG so the selected look is applied. Turn filters off for native Ultra HDR.") }
+                handler.post { ui.onMessage("Photo processing is active; using standard JPEG for this shot instead of native Ultra HDR.") }
+            }
+            if (effMode() == 2 && (cfg.backgroundColorShiftEnabled || cfg.portraitPhotoModeEnabled || cfg.bokehEnhancementEnabled)) {
+                handler.post { ui.onMessage("Photo effects are enabled; using a normal JPEG for this shot instead of the 4-frame HDR bracket.") }
             }
             val plan = scenePlan()
             if (cfg.scene in 1..2 && plan == null) {
@@ -1793,10 +2026,13 @@ class CameraController(
                 finishBusy()
                 return
             }
-            val photoEffectsActive = cfg.portraitPhotoModeEnabled || cfg.bokehEnhancementEnabled
+            val photoEffectsActive = cfg.backgroundColorShiftEnabled || cfg.portraitPhotoModeEnabled || cfg.bokehEnhancementEnabled
             val bracket = if (effMode() == 2 && !photoEffectsActive) hdrPlan(allowHighIso) else null
             if (effMode() == 2 && !photoEffectsActive && bracket == null) {
                 handler.post { ui.onMessage("Not enough exposure range for Ultra HDR here, saving a normal JPEG") }
+            }
+            if (bracket != null && (cfg.filterId > 0 || cfg.flat || cfg.bw || cfg.photoLook != 0)) {
+                handler.post { ui.onMessage("Four-frame Ultra HDR uses the camera JPEG directly; photo looks and the flat profile are bypassed.") }
             }
             val reqs = ArrayList<CaptureRequest>()
             val count = bracket?.exp?.size ?: plan?.frames ?: 1
@@ -1811,10 +2047,10 @@ class CameraController(
                 val b = cd.createCaptureRequest(template)
                 b.addTarget(rd.surface)
                 applyPhotoControls(b, true)
-                if (bracket == null && plan == null && !cfg.manualExposure && cfg.flashMode == 0) {
+                if (bracket == null && plan == null && !photoManualExposure() && cfg.flashMode == 0) {
                     if (cfg.fastMovingObjects && cfg.cameraId == "0") {
                         applyFastMotionExposure(b)
-                    } else if (cfg.smartIso && !allowHighIso) {
+                    } else if (cfg.photoExposureMode == 1) {
                         applySmartIsoExposure(b)
                     }
                 }
@@ -1830,14 +2066,24 @@ class CameraController(
                 }
                 reqs.add(b.build())
             }
+            val shotCalibrationLens = if (cfg.cameraId == "5") activePhysicalLensId ?: "5" else cfg.cameraId
+            val shotRgb = cfg.rgbByLens[shotCalibrationLens]?.split(',')?.mapNotNull { it.trim().toIntOrNull() }
+            val shotRed = shotRgb?.getOrNull(0)?.coerceIn(0, 200) ?: cfg.rgbRed
+            val shotGreen = shotRgb?.getOrNull(1)?.coerceIn(0, 200) ?: cfg.rgbGreen
+            val shotBlue = shotRgb?.getOrNull(2)?.coerceIn(0, 200) ?: cfg.rgbBlue
             val sh = Shot(
                 cfg.cameraId, fmt, chars, needRotation(), cfg.photoQuality, reqs.size,
-                cfg.bw, cfg.flat && !cfg.bw, cfg.photoLook, bracket != null, false, cfg.glow, cfg.blue,
-                cfg.filterId, cfg.photoFilterIntensity, (cfg.photoContrastByLens[cfg.cameraId] ?: 40).coerceIn(0, 100),
-                cfg.portraitPhotoModeEnabled, cfg.portraitBlurPercent.coerceIn(0, 100), detectedFaceCount,
-                cfg.bokehEnhancementEnabled, cfg.bokehStrength.coerceIn(0, 100),
-                cfg.bokehGlow.coerceIn(0, 100), cfg.bokehShape.coerceIn(0, 3),
-                cfg.rgbRed, cfg.rgbGreen, cfg.rgbBlue, store.trim(cfg.cameraId), if (bracket != null) 8f else 1f
+                cfg.bw && !cfg.sensorOutput, cfg.flat && !cfg.bw && !cfg.sensorOutput,
+                if (cfg.sensorOutput) 0 else cfg.photoLook, bracket != null, false,
+                cfg.glow && !cfg.sensorOutput, cfg.blue && !cfg.sensorOutput,
+                if (cfg.sensorOutput) 0 else cfg.filterId, cfg.photoFilterIntensity,
+                if (cfg.sensorOutput) 0 else (cfg.photoContrastByLens[shotCalibrationLens] ?: cfg.photoContrast).coerceIn(0, 100),
+                if (cfg.sensorOutput) 100 else shotRed, if (cfg.sensorOutput) 100 else shotGreen, if (cfg.sensorOutput) 100 else shotBlue,
+                cfg.backgroundColorShiftEnabled && !cfg.sensorOutput, cfg.backgroundHueShift, cfg.backgroundSaturation, cfg.backgroundTemperature,
+                cfg.portraitPhotoModeEnabled, cfg.portraitBlurPercent,
+                cfg.bokehEnhancementEnabled, cfg.bokehStrength, cfg.bokehGlow, cfg.bokehShape,
+                hasValidAutoPortraitConfirmation(),
+                if (bracket != null) 8f else 1f
             )
             synchronized(lock) { shot = sh }
             if (plan != null && plan.expNs * reqs.size >= 1_500_000_000L) {
@@ -1856,7 +2102,11 @@ class CameraController(
     private val captureCb = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, res: TotalCaptureResult) {
             synchronized(lock) {
-                shot?.result = res
+                shot?.let {
+                    it.result = res
+                    it.detectedFaceCount = max(it.detectedFaceCount, res.get(CaptureResult.STATISTICS_FACES)?.size ?: 0)
+                    it.completedResults++
+                }
                 maybeProcess()
             }
         }
@@ -1908,12 +2158,17 @@ class CameraController(
         if (sh.started) return
         if (sh.format == ImageFormat.RAW_SENSOR) {
             if (sh.image == null || sh.result == null) return
-        } else if (sh.jpegs.size < sh.expected) {
+        } else if (sh.jpegs.size < sh.expected || sh.completedResults < sh.expected || sh.result == null) {
+            // Wait for every capture result as well as every JPEG so the face count is final
+            // before deciding whether to run portrait and bokeh processing.
             return
         }
         sh.started = true
         shot = null
-        handler.post { endLong() }
+        handler.post {
+            endLong()
+            ui.onPhotoCaptured()
+        }
         if (sh.format != ImageFormat.RAW_SENSOR) {
             // the picture is safely in memory: let the shutter be used again while it is written to storage
             busy = false
@@ -1922,6 +2177,9 @@ class CameraController(
         jobCount.incrementAndGet()
         procExec.execute { processShot(sh) }
     }
+
+    private fun autoPortraitSubject(sh: Shot): Boolean =
+        sh.autoPortraitConfirmed && sh.detectedFaceCount in 1..2
 
     /** Apply the optional flat profile and/or selected filter; Natural otherwise stays untouched. */
     private fun finishLook(bmp: Bitmap, sh: Shot): Bitmap {
@@ -1934,6 +2192,16 @@ class CameraController(
                 out = filtered
             }
         }
+        // Subtle GPU denoise and detail recovery for photos already using an effect pipeline.
+        if ((sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
+            sh.flat || sh.bw || sh.photoLook != 0 || sh.backgroundColorShift ||
+            sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh)) {
+            val detailed = PhotoGpuProcessor.enhanceDetails(out, 0.08f, 0.12f)
+            if (detailed != null) {
+                out.recycle()
+                out = detailed
+            }
+        }
         if (sh.contrast > 0) {
             val factor = 1f + sh.contrast.coerceIn(0, 100) / 100f
             val offset = 127.5f * (1f - factor)
@@ -1943,58 +2211,46 @@ class CameraController(
                 0f, 0f, factor, 0f, offset,
                 0f, 0f, 0f, 1f, 0f
             ))
-            val contrasted = Bitmap.createBitmap(out.width, out.height, Bitmap.Config.ARGB_8888)
-            Canvas(contrasted).drawBitmap(out, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG).apply {
-                colorFilter = ColorMatrixColorFilter(matrix)
-            })
+            val contrasted = PhotoGpuProcessor.applyColorMatrix(out, matrix.array) ?: run {
+                Bitmap.createBitmap(out.width, out.height, Bitmap.Config.ARGB_8888).also { bitmap ->
+                    Canvas(bitmap).drawBitmap(out, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                        colorFilter = ColorMatrixColorFilter(matrix)
+                    })
+                }
+            }
             out.recycle()
             out = contrasted
+        }
+        // Portrait processing requires the user's five-minute confirmation and exactly one or two faces.
+        if (autoPortraitSubject(sh)) {
+            val blurPercent = if (sh.portraitBlurPercent == 40) 50 else sh.portraitBlurPercent
+            val blurred = runCatching { PhotoPortraitBlur.apply(out, blurPercent, sh.detectedFaceCount) }.getOrNull()
+            if (blurred != null) { out.recycle(); out = blurred }
+            else handler.post { ui.onMessage("Portrait Photo Mode could not detect a clear subject; saved without blur.") }
+        }
+        if (sh.backgroundColorShift) {
+            val shifted = runCatching {
+                PhotoBackgroundColorShift.apply(out, sh.backgroundHueShift, sh.backgroundSaturation, sh.backgroundTemperature)
+            }.getOrNull()
+            if (shifted != null) {
+                out.recycle()
+                out = shifted
+            } else {
+                handler.post { ui.onMessage("Background Colour Shift could not identify a clear subject; saved the photo without the effect.") }
+            }
+        }
+        // Bokeh follows the same confirmation and one/two-face gate as portrait blur.
+        if (autoPortraitSubject(sh)) {
+            val enhanced = runCatching { PhotoBokehEnhancement.apply(out, sh.bokehStrength, sh.bokehGlow, sh.bokehShape) }.getOrNull()
+            if (enhanced != null) { out.recycle(); out = enhanced }
+            else handler.post { ui.onMessage("Bokeh Enhancement found no suitable background highlights; saved the photo unchanged.") }
         }
         val rgb = Look.applyRgb(out, sh.rgbRed, sh.rgbGreen, sh.rgbBlue)
         if (rgb !== out) {
             out.recycle()
             out = rgb
         }
-        if (sh.portraitPhotoMode && sh.portraitBlurPercent > 0) {
-            val blurred = runCatching {
-                PhotoPortraitBlur.apply(out, sh.portraitBlurPercent, detectedFaceCount = sh.detectedFaceCount)
-            }.getOrNull()
-            if (blurred != null) {
-                out.recycle()
-                out = blurred
-            } else {
-                handler.post { ui.onMessage("Portrait blur could not identify a clear subject; saved the photo without that effect.") }
-            }
-        }
-        if (sh.bokehEnhancement && sh.bokehStrength > 0) {
-            val enhanced = runCatching {
-                PhotoBokehEnhancement.apply(out, sh.bokehStrength, sh.bokehGlow, sh.bokehShape)
-            }.getOrNull()
-            if (enhanced != null) {
-                out.recycle()
-                out = enhanced
-            } else {
-                handler.post { ui.onMessage("Bokeh Enhancement found no suitable background highlights; saved the photo unchanged.") }
-            }
-        }
         return out
-    }
-
-    private fun applyLookToJpeg(bytes: ByteArray, sh: Shot): ByteArray {
-        val src = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            ?: throw IllegalStateException("Unable to decode a processed HDR frame")
-        // Apply the same complete still-image pipeline to every bracket frame so the
-        // base image and gain-map inputs remain in the same colour space.
-        val adjusted = finishLook(src, sh)
-        return try {
-            ByteArrayOutputStream().use { stream ->
-                if (!adjusted.compress(Bitmap.CompressFormat.JPEG, 98, stream))
-                    throw IllegalStateException("Unable to encode a processed HDR frame")
-                stream.toByteArray()
-            }
-        } finally {
-            adjusted.recycle()
-        }
     }
 
     private fun processShot(sh: Shot) {
@@ -2002,17 +2258,32 @@ class CameraController(
         try {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val base = "IMG_${stamp}_L${sh.lens}"
-            if (Build.VERSION.SDK_INT >= 34 && sh.format == ImageFormat.JPEG_R) {
-                // Preserve the camera-generated Ultra HDR gain map byte-for-byte. Re-encoding
-                // through Bitmap/JPEG would destroy the HDR metadata and reduce highlight range.
+            if (Build.VERSION.SDK_INT >= 34 && sh.format == ImageFormat.JPEG_R && !autoPortraitSubject(sh)) {
+                // Preserve native Ultra HDR when portrait confirmation is absent or the scene is not one/two faces.
                 saved = saveBytes(sh.jpegs.first(), "$base.jpg")
+            } else if (Build.VERSION.SDK_INT >= 34 && sh.format == ImageFormat.JPEG_R && autoPortraitSubject(sh)) {
+                // Confirmed portrait effects require pixel processing, so this shot is saved as JPEG.
+                val bytes = sh.jpegs.first()
+                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    ?: throw IllegalStateException("Couldn't decode the Ultra HDR photo for face effects")
+                val out = finishLook(rotateBy(bmp, sh.rotDeg), sh)
+                saved = saveBitmap(out, "$base.jpg", sh.quality)
+                out.recycle()
+            } else if (sh.hdr && sh.jpegs.size >= 4 && autoPortraitSubject(sh)) {
+                // Apply confirmed portrait effects to the HDR base exposure only for one or two faces.
+                val baseBytes = uprightJpeg(sh.jpegs[1], sh.rotDeg)
+                val bmp = BitmapFactory.decodeByteArray(baseBytes, 0, baseBytes.size)
+                    ?: throw IllegalStateException("Couldn't decode the HDR base exposure for face effects")
+                val out = finishLook(bmp, sh)
+                saved = saveBitmap(out, "$base.jpg", sh.quality)
+                out.recycle()
             } else if (sh.hdr && sh.jpegs.size >= 4) {
                 // Four-frame order: -3 EV, 0 EV, +1 EV, +3 EV.
                 // Rotate each frame to upright pixels before analysing and building the gain map.
-                val darkBytes = applyLookToJpeg(uprightJpeg(sh.jpegs[0], sh.rotDeg), sh)
-                val baseBytes = applyLookToJpeg(uprightJpeg(sh.jpegs[1], sh.rotDeg), sh)
-                val midBrightBytes = applyLookToJpeg(uprightJpeg(sh.jpegs[2], sh.rotDeg), sh)
-                val brightBytes = applyLookToJpeg(uprightJpeg(sh.jpegs[3], sh.rotDeg), sh)
+                val darkBytes = uprightJpeg(sh.jpegs[0], sh.rotDeg)
+                val baseBytes = uprightJpeg(sh.jpegs[1], sh.rotDeg)
+                val midBrightBytes = uprightJpeg(sh.jpegs[2], sh.rotDeg)
+                val brightBytes = uprightJpeg(sh.jpegs[3], sh.rotDeg)
                 val blob = UltraHdr.build(baseBytes, darkBytes, midBrightBytes, brightBytes, sh.hdrFactor)
                 if (blob != null) {
                     saved = saveBytes(blob, "$base.jpg")
@@ -2030,7 +2301,7 @@ class CameraController(
             } else if (sh.format == ImageFormat.RAW_SENSOR) {
                 val img = sh.image!!
                 val res = sh.result!!
-                val dev = RawDeveloper.develop(img, sh.chars, res, sh.rawTrim)
+                val dev = RawDeveloper.develop(img, sh.chars, res, Trim())
                 img.close()
                 sh.image = null
                 val out = finishLook(rotateBy(dev, sh.rotDeg), sh)
@@ -2044,9 +2315,10 @@ class CameraController(
                 out.recycle()
             } else {
                 val bytes = sh.jpegs[0]
-                saved = if ((sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 || sh.flat || sh.bw || sh.photoLook != 0 ||
+                saved = if ((sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
                     sh.rgbRed != 100 || sh.rgbGreen != 100 || sh.rgbBlue != 100 ||
-                    sh.portraitPhotoMode || sh.bokehEnhancement) {
+                    sh.flat || sh.bw || sh.photoLook != 0 || sh.backgroundColorShift ||
+                    sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh)) {
                     val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                     val out = finishLook(rotateBy(bmp, sh.rotDeg), sh)
                     val u = saveBitmap(out, "$base.jpg", sh.quality)
@@ -2273,7 +2545,10 @@ class CameraController(
     // ---------- zoom ----------
 
     fun setZoom(z: Float) {
-        if (highSpeed || session == null) return
+        // Preserve the requested zoom even while a Camera2 session is being configured.
+        // updateRepeating() is intentionally safe when session == null; the next onReady()
+        // applies the stored zoom when the repeating request is installed.
+        if (highSpeed) return
         zoom = z.coerceIn(zoomRange.lower, zoomHi())
         updateRepeating()
         ui.onZoomChanged(zoom)
@@ -2459,6 +2734,8 @@ class CameraController(
             activeRecorder.start()
             crop?.active = true
             recording = true
+            dropsInClip = 0
+            lastSensorTs = 0L
             ui.onRecording(true)
         } catch (e: Exception) {
             recording = false
@@ -2473,6 +2750,7 @@ class CameraController(
     fun stopRecording() {
         if (!recording) return
         recording = false
+        if (dropsInClip > 0) ui.onMessage("$dropsInClip frames were dropped in this clip")
         crop?.active = false
         try {
             session?.stopRepeating()
