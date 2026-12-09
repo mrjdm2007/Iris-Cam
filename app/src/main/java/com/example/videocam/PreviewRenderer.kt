@@ -48,6 +48,12 @@ class PreviewGrade {
     /** Share of the picture at (or very near) white, measured on the camera frame; -1 = not measured. */
     @Volatile var clipFraction: Float = -1f
 
+    /** Saturation multiplier for the preview (video saturation setting). */
+    @Volatile var saturation: Float = 1f
+
+    /** Only measure clipping while highlight-weighted metering is on. */
+    @Volatile var wantClipStats: Boolean = false
+
     /** Portrait video + peaking: show which parts stay sharp (inside the mask) instead of plain edges. */
     @Volatile var portraitPeak: Boolean = false
 
@@ -116,8 +122,10 @@ class PreviewRenderer(
     private var uRedChroma = 0
     private var uMask = 0
     private var uPortraitPeak = 0
+    private var uSat = 0
     private var maskTex = 0
     private var uploadedMaskVersion = -1
+    private var maskUploadBuf: ByteBuffer? = null
     private var statsFbo = 0
     private var statsTex = 0
     private var statsProgram = 0
@@ -220,7 +228,7 @@ class PreviewRenderer(
             "uniform vec4 uR;uniform vec4 uG;uniform vec4 uB;uniform vec4 uA;uniform vec4 uOffset;" +
             "uniform float uLutOn;uniform float uLutN;uniform float uLutStrength;" +
             "uniform float uPeak;uniform float uFalse;uniform vec2 uTexel;uniform float uRedChroma;" +
-            "uniform sampler2D uMask;uniform float uPortraitPeak;" +
+            "uniform sampler2D uMask;uniform float uPortraitPeak;uniform float uSat;" +
             "float luma(vec3 c){return dot(c,vec3(0.2126,0.7152,0.0722));}" +
             "vec3 lutSample(vec3 c){" +
             "float n=uLutN;float bz=c.b*(n-1.0);float b0=floor(bz);float b1=min(b0+1.0,n-1.0);float fb=bz-b0;" +
@@ -241,6 +249,7 @@ class PreviewRenderer(
             "vec4 g=vec4(dot(uR,c),dot(uG,c),dot(uB,c),dot(uA,c))+uOffset;" +
             "vec3 rgb=clamp(g.rgb,0.0,1.0);" +
             "if(uLutOn>0.5){rgb=mix(rgb,lutSample(rgb),uLutStrength);}" +
+            "if(abs(uSat-1.0)>0.001){float sl=luma(rgb);rgb=mix(vec3(sl),rgb,uSat);}" +
             "float rl=dot(rgb,vec3(0.2126,0.7152,0.0722));rgb.r=rl+(rgb.r-rl)*uRedChroma;" +
             "rgb=clamp(rgb,0.0,1.0);" +
             "vec3 outc=rgb;" +
@@ -282,6 +291,7 @@ class PreviewRenderer(
         uRedChroma = GLES20.glGetUniformLocation(program, "uRedChroma")
         uMask = GLES20.glGetUniformLocation(program, "uMask")
         uPortraitPeak = GLES20.glGetUniformLocation(program, "uPortraitPeak")
+        uSat = GLES20.glGetUniformLocation(program, "uSat")
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aTc = GLES20.glGetAttribLocation(program, "aTc")
 
@@ -381,7 +391,12 @@ class PreviewRenderer(
             if (grade.maskVersion != uploadedMaskVersion) {
                 uploadedMaskVersion = grade.maskVersion
                 if (maskBytes != null && grade.maskW > 0 && grade.maskH > 0) {
-                    val mb = ByteBuffer.allocateDirect(maskBytes.size).order(ByteOrder.nativeOrder())
+                    var mb = maskUploadBuf
+                    if (mb == null || mb.capacity() < maskBytes.size) {
+                        mb = ByteBuffer.allocateDirect(maskBytes.size).order(ByteOrder.nativeOrder())
+                        maskUploadBuf = mb
+                    }
+                    mb!!.clear()
                     mb.put(maskBytes).position(0)
                     GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
                     GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTex)
@@ -424,6 +439,7 @@ class PreviewRenderer(
                 GLES20.glUniform4f(uOffset, 0f, 0f, 0f, 0f)
             }
             GLES20.glUniform1f(uRedChroma, if (clean) 1f else grade.redChroma)
+            GLES20.glUniform1f(uSat, if (clean) 1f else grade.saturation)
             GLES20.glUniform1f(uLutOn, if (!clean && lut != null) 1f else 0f)
             GLES20.glUniform1f(uLutN, lutN.toFloat())
             GLES20.glUniform1f(uLutStrength, grade.lutStrength.coerceIn(0f, 1f))
@@ -455,7 +471,11 @@ class PreviewRenderer(
             GLES20.glEnableVertexAttribArray(aTc)
             GLES20.glVertexAttribPointer(aTc, 2, GLES20.GL_FLOAT, false, 16, verts)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-            if (statsOk && ++frameCount % 8 == 0) clipStats()
+            if (statsOk && grade.wantClipStats) {
+                if (++frameCount % 8 == 0) clipStats()
+            } else if (grade.clipFraction >= 0f) {
+                grade.clipFraction = -1f
+            }
             EGL14.eglSwapBuffers(display, eglSurface)
         } catch (_: Throwable) {
         }

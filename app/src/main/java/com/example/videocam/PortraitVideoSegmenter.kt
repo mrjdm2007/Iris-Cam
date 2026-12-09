@@ -35,6 +35,7 @@ class PortraitVideoSegmenter(
     ) {
         @Volatile
         var busy = false
+        var scratch: FloatArray? = null
     }
 
     private val pool: List<Worker> = List(workers.coerceIn(1, 3)) {
@@ -108,7 +109,9 @@ class PortraitVideoSegmenter(
                             val h = result.height
                             val buf = result.buffer
                             buf.rewind()
-                            val values = FloatArray(w * h) { buf.float }
+                            val n = w * h
+                            val values = worker.scratch?.takeIf { it.size == n } ?: FloatArray(n).also { worker.scratch = it }
+                            for (i in 0 until n) values[i] = buf.float
                             deliver(values, w, h, seq, tag)
                         } catch (_: Throwable) {
                         }

@@ -139,3 +139,15 @@ The GitHub Actions workflow builds `:app:assembleDebug` using JDK 17 and Gradle 
 - **Frame drops**: the GPU recorder compares frame timestamps (`CropRenderer`), otherwise the camera's sensor timestamps are used;
   `Callbacks.onFrameDrop()` shows a red "FRAMES DROPPED" label for 4 s and a count when the clip ends.
 - The portrait cut-out analysis now also runs in standby when PEAK is on in portrait video (before, the renderer returned early).
+
+## Portrait video optimisation, face-gated ramp, saturation
+
+- Portrait video only starts when a face is present (Camera2 face statistics) and eases in over 3 s (eases out over 1.5 s once the face
+  is gone for 1 s): `CameraController.tickPortraitRamp()` -> `CropRenderer.portraitStrength`. The cut-out analysis stops without a face.
+- Objects/pets are no longer part of portrait video (selfie model only).
+- Optimisation: the 256x256 read-back is deferred one frame (no GPU stall); the 512x512 mask merge runs as four parallel bands with
+  precomputed sampling tables and rotating buffers; three segmenter workers; mask upload buffers reused; blur pre-pass and analysis
+  skipped at strength 0; clip statistics measured only when highlight metering is on; preview look cache.
+- Eye AF: stage 2 cuts the face box out of a 640 px copy and searches it again (accurate mode = recording or photo; relaxed 700 ms in video standby).
+- 1.4x in video is a zoom button only (the 1.4x layout still switches); photo keeps portrait 100% / bokeh 60%.
+- Video saturation (Image menu, video): 100% = untouched; other values go through the GPU renderer and also show in the preview.

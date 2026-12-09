@@ -162,10 +162,36 @@ class EyeTracker {
         "parrot", "duck", "chicken", "pony", "squirrel", "deer", "fox", "wildlife"
     )
 
-    /** Takes ownership of [bitmap]. [onResult] runs on the main thread with the target position or null. */
+    /** The eye of [face] to aim at: the nearer one when the head is turned, else the one closest to [centerX]. */
+    private fun eyeOf(face: com.google.mlkit.vision.face.Face, centerX: Float): android.graphics.PointF? {
+        val a = face.getLandmark(FaceLandmark.LEFT_EYE)?.position
+        val b = face.getLandmark(FaceLandmark.RIGHT_EYE)?.position
+        return when {
+            a != null && b != null -> {
+                val leftInImage = if (a.x <= b.x) a else b
+                val rightInImage = if (a.x <= b.x) b else a
+                val yaw = face.headEulerAngleY
+                when {
+                    // head turned toward the right of the picture: the left-hand eye is nearer
+                    yaw > 12f -> leftInImage
+                    yaw < -12f -> rightInImage
+                    else -> if (Math.abs(leftInImage.x - centerX) <= Math.abs(rightInImage.x - centerX)) leftInImage else rightInImage
+                }
+            }
+            a != null -> a
+            else -> b
+        }
+    }
+
+    /**
+     * Takes ownership of [bitmap]. [onResult] runs on the main thread with the target or null.
+     * [refine], when given, supplies a bigger copy of the same picture: the face box found on the small picture is
+     * cut out of it and searched again, so the eye is located on a picture where the face is large.
+     */
     fun detect(
         bitmap: Bitmap,
         animals: Boolean,
+        refine: (() -> Bitmap?)? = null,
         onError: (String) -> Unit = {},
         onResult: (EyeDetection?) -> Unit
     ) {
@@ -188,30 +214,60 @@ class EyeTracker {
                     val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
                     var result: EyeDetection? = null
                     if (face != null) {
-                        val a = face.getLandmark(FaceLandmark.LEFT_EYE)?.position
-                        val b = face.getLandmark(FaceLandmark.RIGHT_EYE)?.position
-                        val eye = when {
-                            a != null && b != null -> {
-                                val leftInImage = if (a.x <= b.x) a else b
-                                val rightInImage = if (a.x <= b.x) b else a
-                                val yaw = face.headEulerAngleY
-                                when {
-                                    // head turned toward the right of the picture: the left-hand eye is nearer
-                                    yaw > 12f -> leftInImage
-                                    yaw < -12f -> rightInImage
-                                    else -> if (Math.abs(leftInImage.x - w / 2f) <= Math.abs(rightInImage.x - w / 2f)) leftInImage else rightInImage
-                                }
-                            }
-                            a != null -> a
-                            else -> b
-                        }
+                        val eye = eyeOf(face, w / 2f)
+                        val bb = face.boundingBox
                         if (eye != null) {
-                            val bb = face.boundingBox
                             result = EyeDetection(
                                 (eye.x / w).coerceIn(0f, 1f), (eye.y / h).coerceIn(0f, 1f),
                                 (bb.exactCenterX() / w).coerceIn(0f, 1f), (bb.exactCenterY() / h).coerceIn(0f, 1f),
                                 (bb.width() / w).coerceIn(0f, 1f), (bb.height() / h).coerceIn(0f, 1f), false
                             )
+                        }
+                        // Stage 2: look for the eye again inside the face box, on a bigger picture
+                        if (result != null && refine != null && bb.width() / w < 0.35f) {
+                            val big = try { refine() } catch (_: Throwable) { null }
+                            if (big != null) {
+                                val sx = big.width / w
+                                val sy = big.height / h
+                                val mx = bb.width() * 0.25f
+                                val my = bb.height() * 0.25f
+                                val x0 = ((bb.left - mx) * sx).toInt().coerceIn(0, big.width - 2)
+                                val y0 = ((bb.top - my) * sy).toInt().coerceIn(0, big.height - 2)
+                                val x1 = ((bb.right + mx) * sx).toInt().coerceIn(x0 + 1, big.width)
+                                val y1 = ((bb.bottom + my) * sy).toInt().coerceIn(y0 + 1, big.height)
+                                val crop = try {
+                                    Bitmap.createBitmap(big, x0, y0, x1 - x0, y1 - y0)
+                                } catch (_: Throwable) {
+                                    null
+                                }
+                                if (crop == null) {
+                                    big.recycle()
+                                    finish(result)
+                                    return@addOnSuccessListener
+                                }
+                                val first = result
+                                faceDetector.process(InputImage.fromBitmap(crop, 0))
+                                    .addOnSuccessListener { faces2 ->
+                                        val f2 = faces2.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
+                                        val e2 = if (f2 != null) eyeOf(f2, crop.width / 2f) else null
+                                        if (e2 != null) {
+                                            finish(
+                                                first.copy(
+                                                    eyeX = ((x0 + e2.x) / big.width).coerceIn(0f, 1f),
+                                                    eyeY = ((y0 + e2.y) / big.height).coerceIn(0f, 1f)
+                                                )
+                                            )
+                                        } else {
+                                            finish(first)
+                                        }
+                                    }
+                                    .addOnFailureListener { finish(first) }
+                                    .addOnCompleteListener {
+                                        crop.recycle()
+                                        big.recycle()
+                                    }
+                                return@addOnSuccessListener
+                            }
                         }
                     }
                     val now = SystemClock.elapsedRealtime()

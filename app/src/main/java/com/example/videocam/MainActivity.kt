@@ -2115,27 +2115,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 applyLive()
                 toast("1.4x mode · Portrait 100% · Bokeh 60%")
             } else {
-                ui.edit()
-                    .putBoolean("q14_pv", cfg.portraitVideo).putInt("q14_blur", cfg.portraitVideoBlur)
-                    .putInt("q14_w", cfg.width).putInt("q14_h", cfg.height).putInt("q14_outH", cfg.outH)
-                    .putInt("q14_fps", cfg.fps).putInt("q14_look", cfg.filterId).apply()
-                if (!cfg.portraitVideo) {
-                    ui.edit().putInt("pv_prev_look", cfg.filterId).apply()
-                    cfg.filterId = 0
-                    cfg.bw = false
-                    cfg.blue = false
-                    cfg.glow = false
-                    cfg.photoLook = 0
-                    cfg.flat = false
-                }
-                cfg.portraitVideo = true
-                cfg.portraitVideoBlur = 10
-                selectVideoHeight(1440)
-                cfg.fps = 30
-                cfgDirty = true
-                store.save("last", cfg)
-                streamChanged()
-                toast("1.4x mode · Portrait video 10% · 1440p 30 fps")
+                toast("1.4x mode")
             }
             switchLayoutSet()
         } else {
@@ -2210,6 +2190,58 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
         }
 
+    private fun videoSaturationItem(): Pair<String, () -> Unit> =
+        "Video saturation: ${cfg.videoSaturation}%" to { showVideoSaturationDialog() }
+
+    /** Video saturation (100% = the camera's own colours). Goes through the GPU renderer when it is not 100%. */
+    private fun showVideoSaturationDialog() {
+        if (!idle()) return
+        var value = cfg.videoSaturation
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(8))
+        }
+        val label = TextView(this).apply {
+            text = "SATURATION · $value%"
+            setTextColor(0xFFF3F0E8.toInt())
+            textSize = 12f
+        }
+        val seek = SeekBar(this).apply {
+            max = 200
+            progress = value
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, v: Int, fromUser: Boolean) {
+                    value = v
+                    label.text = "SATURATION · $v%"
+                }
+                override fun onStartTrackingTouch(bar: SeekBar?) {}
+                override fun onStopTrackingTouch(bar: SeekBar?) {}
+            })
+        }
+        box.addView(label)
+        box.addView(seek, LinearLayout.LayoutParams(MATCH, WRAP))
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Video saturation")
+            .setMessage("100% leaves the colours as the camera made them (no extra processing). Lower it if a resolution comes out too colourful.")
+            .setView(box)
+            .setPositiveButton("Done") { _, _ ->
+                cfg.videoSaturation = value
+                cfgDirty = true
+                store.save("last", cfg)
+                streamChanged()
+                refreshUi()
+            }
+            .setNeutralButton("Reset to 100%") { _, _ ->
+                cfg.videoSaturation = 100
+                cfgDirty = true
+                store.save("last", cfg)
+                streamChanged()
+                refreshUi()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun highlightItem(): Pair<String, () -> Unit> =
         "Highlight-weighted metering: ${if (cfg.highlightMeter) "On" else "Off"}" to {
             cfg.highlightMeter = !cfg.highlightMeter
@@ -2280,7 +2312,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         val info = TextView(this).apply {
             text = "Subtle background blur in the recorded video. Turning it on switches to 1080p 30 fps and " +
-                "turns the look off. A 256×256 picture is analysed 6 times a second, so the blur is kept light. " +
+                "turns the look off. The blur only starts when a face is detected and eases in over 3 seconds; it eases out " +
+                "again when the face is gone. A 256×256 picture is analysed 6 times a second, so the blur is kept light. " +
                 "The blur is applied to the recording, not the live preview."
             setTextColor(0xFFB9B4C0.toInt())
             textSize = 12f
@@ -2290,11 +2323,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
             text = "Portrait video (background blur)"
             setTextColor(light)
             isChecked = cfg.portraitVideo
-        }
-        val objects = CheckBox(this).apply {
-            text = "Also detect objects and pets (heavier)"
-            setTextColor(light)
-            isChecked = cfg.portraitVideoSubject
         }
         val label = TextView(this).apply {
             text = "BLUR · $blur%"
@@ -2315,7 +2343,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         box.addView(info)
         box.addView(check)
-        box.addView(objects)
         box.addView(label)
         box.addView(seek, LinearLayout.LayoutParams(MATCH, WRAP))
         MaterialAlertDialogBuilder(this)
@@ -2325,7 +2352,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 val turningOn = check.isChecked
                 val wasOn = cfg.portraitVideo
                 cfg.portraitVideo = turningOn
-                cfg.portraitVideoSubject = objects.isChecked
+                cfg.portraitVideoSubject = false
                 cfg.portraitVideoBlur = blur
                 val uiPrefs = getSharedPreferences("iris_ui", MODE_PRIVATE)
                 if (turningOn && !wasOn) {
@@ -2483,6 +2510,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun videoImageItems(): List<Pair<String, () -> Unit>> = listOf(
+        videoSaturationItem(),
         highlightItem(),
         sensorOutputItem(),
         sensorSettingsItem(),
@@ -4100,7 +4128,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val now = SystemClock.elapsedRealtime()
         // between detections the green box keeps moving along the Kalman prediction
         if (eyeMisses < 3) eyeFilter.predict(now)?.let { eyeView.show(it.first, it.second) }
-        if (now - lastEyeMs < 200 || eyeTracker.isBusy) return
+        // Accurate and quick while recording video and in photo mode; relaxed in video standby.
+        val accurate = cam.recording || cfg.mode == 1
+        if (now - lastEyeMs < (if (accurate) 200L else 700L) || eyeTracker.isBusy) return
         lastEyeMs = now
         val w = 320
         val h = (w.toFloat() * tv.height / tv.width).toInt().coerceAtLeast(2)
@@ -4109,7 +4139,19 @@ class MainActivity : Activity(), CameraController.Callbacks {
         } catch (_: Throwable) {
             return
         }
-        eyeTracker.detect(bmp, eyeAnimals(), onError = { msg ->
+        // Stage 2 (accurate mode): the face box found here is cut out of a bigger copy and searched again for the eye.
+        val refine: (() -> Bitmap?)? = if (!accurate) null else {
+            {
+                val bw = 640
+                val bh = (bw.toFloat() * tv.height / tv.width).toInt().coerceAtLeast(2)
+                try {
+                    Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888).also { tv.getBitmap(it) }
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+        }
+        eyeTracker.detect(bmp, eyeAnimals(), refine, onError = { msg ->
             // tell the user once in a while why nothing is being tracked
             if (now - lastEyeErrorMs > 30_000L) {
                 lastEyeErrorMs = now
@@ -4191,6 +4233,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private var appliedPreviewContrast = Int.MIN_VALUE
     private var previewFilterWarningShown = false
     private var appliedPreviewGl = false
+    private var lastGlKey = 0
 
     private fun applyBwLook() {
         if (!::tv.isInitialized) return
@@ -4218,8 +4261,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val gl = ::cam.isInitialized && cam.previewGlActive
         if (gl) {
             // The GPU preview draws the look itself (colour matrix + optional 3D LUT).
+            val sat = if (cfg.mode == 0) cfg.videoSaturation / 100f else 1f
+            val glKey = listOf(lookId, intensity, cfg.rgbRed, cfg.rgbGreen, cfg.rgbBlue, contrast, cfg.mode, cam.lutFlat(), sat).hashCode()
+            if (appliedPreviewGl && glKey == lastGlKey) return
+            lastGlKey = glKey
             runCatching { tv.setLayerPaint(null) }
             val g = cam.grade
+            g.saturation = sat
             g.matrix = Look.previewMatrix(
                 lookId, intensity, cfg.rgbRed, cfg.rgbGreen, cfg.rgbBlue, contrast,
                 reduceRedChroma = false,

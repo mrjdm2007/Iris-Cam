@@ -763,13 +763,15 @@ class CameraController(
         val rgbActive = !sensorOut && (gradeRed != 100 || gradeGreen != 100 || gradeBlue != 100)
             val videoContrast = if (sensorOut) 0 else (cfg.videoContrastByLens[gradeLensId] ?: cfg.videoContrast).coerceIn(0, 100)
             val renderedOut = cfg.outH in 1 until cfg.height
+            val videoSat = if (sensorOut) 1f else cfg.videoSaturation / 100f
+            val satOn = Math.abs(videoSat - 1f) > 0.001f
             if (cfg.portraitVideo && !pvEligible) {
                 ui.onMessage("Portrait video works up to 4K at 30 fps, or 1080p at 60 fps; recording without it.")
             } else if (portraitLean()) {
                 ui.onMessage("Portrait video at this size/frame rate: stabilization and noise reduction are switched off.")
             }
             val useGlRenderer = cropIt || fId > 0 || cfg.portrait || rgbActive || videoContrast > 0 ||
-                renderedOut || pvEligible
+                renderedOut || pvEligible || satOn
             // outSize() already returns swapped dimensions for gyro-selected portrait mode.
             // Keep the GL input in sensor landscape dimensions and the encoder target portrait.
             val portraitOutput = cfg.portrait && !cropIt
@@ -824,7 +826,8 @@ class CameraController(
                     lut = if (fId > 0) CineLut.get(fId, lutFlat()) else null,
                     lutStrength = cfg.filterIntensity / 100f,
                     portraitBlur = if (pvEligible) cfg.portraitVideoBlur / 100f else 0f,
-                    portraitSubject = cfg.portraitVideoSubject,
+                    portraitSubject = false,
+                    saturation = videoSat,
                     expectedFps = cfg.fps,
                     onFrameDrop = { n -> onDropped(n) },
                     segmentWhen = { recording || (grade.portraitPeak && grade.peak > 0) },
@@ -1333,7 +1336,7 @@ class CameraController(
         }
 
         // ----- face detection for face-priority AF -----
-        if ((cfg.faceAf || cfg.mode == 1) && faceAfSupported) {
+        if ((cfg.faceAf || cfg.mode == 1 || cfg.portraitVideo) && faceAfSupported) {
             b.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE)
         }
 
@@ -1363,6 +1366,8 @@ class CameraController(
             }
             liveFocus = res.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: -1f
             liveFaceCount = res.get(CaptureResult.STATISTICS_FACES)?.size ?: 0
+            grade.wantClipStats = cfg.highlightMeter
+            tickPortraitRamp()
             if (cfg.cameraId == "5" && Build.VERSION.SDK_INT >= 28) {
                 val physicalId = res.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
                 if (!physicalId.isNullOrBlank() && physicalId != activePhysicalLensId && physicalId in cameraIds) {
@@ -1383,6 +1388,45 @@ class CameraController(
             // Face-box autofocus was replaced by eye autofocus: the eye tracker sets the AF region
             // through setEyeFocus() (see below); the face statistics above are only used for the face count.
         }
+    }
+
+    // ---- portrait video: starts only when a face is present, eased in over 3 seconds ----
+    private var pvStrength = 0f
+    private var pvTarget = 0f
+    private var pvLastMs = 0L
+    private var faceSeenMs = 0L
+    private var faceLostMs = 0L
+
+    private fun tickPortraitRamp() {
+        val c = crop ?: return
+        val now = SystemClock.elapsedRealtime()
+        val dt = if (pvLastMs == 0L) 0f else ((now - pvLastMs) / 1000f).coerceIn(0f, 0.25f)
+        pvLastMs = now
+        if (!portraitVideoActive()) {
+            pvStrength = 0f
+            pvTarget = 0f
+            c.portraitStrength = 0f
+            c.portraitFace = false
+            c.forcePeakMask = false
+            return
+        }
+        // without face detection on this camera the portrait effect simply stays on
+        val face = if (faceAfSupported) liveFaceCount > 0 else true
+        if (face) {
+            faceLostMs = 0L
+            if (faceSeenMs == 0L) faceSeenMs = now
+        } else {
+            faceSeenMs = 0L
+            if (faceLostMs == 0L) faceLostMs = now
+        }
+        // a face must be there for a moment before it starts, and gone for a second before it fades out
+        if (face && now - faceSeenMs >= 250) pvTarget = 1f
+        else if (!face && now - faceLostMs >= 1000) pvTarget = 0f
+        pvStrength = if (pvTarget > pvStrength) minOf(pvTarget, pvStrength + dt / 3f) // 0 -> full in 3 s
+        else maxOf(pvTarget, pvStrength - dt / 1.5f)
+        c.portraitStrength = pvStrength
+        c.portraitFace = pvTarget > 0f
+        c.forcePeakMask = grade.portraitPeak && grade.peak > 0
     }
 
     // ---- frame drops ----
@@ -1749,7 +1793,7 @@ class CameraController(
                 b.set(CaptureRequest.TONEMAP_CURVE, TonemapCurve(pts, pts, pts))
             }
         }
-        if ((cfg.faceAf || cfg.mode == 1) && faceAfSupported) {
+        if ((cfg.faceAf || cfg.mode == 1 || cfg.portraitVideo) && faceAfSupported) {
             b.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE)
         }
         if (capture) {
