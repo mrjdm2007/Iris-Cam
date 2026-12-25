@@ -1,0 +1,12 @@
+# Iris Cam release shrinking. ML Kit / LiteRT use JNI + reflection: keep them whole.
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.internal.mlkit_** { *; }
+-keep class com.google.android.gms.vision.** { *; }
+-keep class com.google.ai.edge.litert.** { *; }
+-keep class org.tensorflow.lite.** { *; }
+-keepclasseswithmembernames class * { native <methods>; }
+-dontwarn com.google.mlkit.**
+-dontwarn org.tensorflow.lite.**
+-dontwarn com.google.ai.edge.litert.**
+-keep class com.example.videocam.MonitorServer$Host { *; }
+-dontobfuscate
