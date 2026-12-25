@@ -5,19 +5,14 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
-import android.os.SystemClock
 import android.view.View
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetector
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.google.mlkit.vision.face.FaceLandmark
-import com.google.mlkit.vision.label.ImageLabeling
-import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
-import com.google.mlkit.vision.objects.ObjectDetection
-import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
 
-/** Where the tracked eye (or an animal's head area) and its face box are, all 0..1 in the picture. */
+/** Where the tracked eye and its face box are, all 0..1 in the picture. */
 data class EyeDetection(
     val eyeX: Float,
     val eyeY: Float,
@@ -25,7 +20,10 @@ data class EyeDetection(
     val faceCy: Float,
     val faceW: Float,
     val faceH: Float,
-    val animal: Boolean
+    /** False when only the face was found (no eye landmarks were computed or allowed): aim at the face, not the eye. */
+    val hasEye: Boolean = true,
+    /** How many faces the detector saw in this picture. */
+    val faceCount: Int = 1
 )
 
 /** One axis of a constant-velocity Kalman filter: position + velocity. */
@@ -122,10 +120,8 @@ class EyeKalman {
 
 /**
  * Eye autofocus helper. On a small picture of the preview it:
- *  1. looks for a person: the eye of the largest face (the eye nearer the camera when the head is turned);
- *  2. if there is no face and animals are enabled, checks whether an animal is in the picture and, if so,
- *     aims at the head area of the main object. ML Kit has no animal-eye model, so for animals this is
- *     the animal's head area, not the exact eye.
+ * Looks for a person: the eye of the largest face (the eye nearer the camera when the head is turned).
+ * Eye landmarks are only computed when exactly one face is in the picture.
  * Positions are 0..1 in the picture.
  */
 class EyeTracker {
@@ -137,30 +133,21 @@ class EyeTracker {
             .build()
     )
 
-    // The animal models are only created when animals are switched on.
-    private val labeler by lazy {
-        ImageLabeling.getClient(ImageLabelerOptions.Builder().setConfidenceThreshold(0.6f).build())
-    }
-    private val objects by lazy {
-        ObjectDetection.getClient(
-            ObjectDetectorOptions.Builder()
-                .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE)
-                .enableMultipleObjects()
-                .build()
-        )
-    }
+    // Face boxes only (no landmarks): runs first on every picture; landmarks are computed only when the rules allow.
+    private val faceOnlyDetector: FaceDetector = FaceDetection.getClient(
+        FaceDetectorOptions.Builder()
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+            .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_NONE)
+            .setMinFaceSize(0.08f)
+            .build()
+    )
+
+    /** Which eye was chosen last (-1 = left in the picture, 1 = right); kept until the head clearly turns the other way. */
+    private var lastSide = 0
 
     @Volatile
     var isBusy = false
         private set
-
-    private var lastAnimalMs = 0L
-
-    private val animalWords = setOf(
-        "dog", "cat", "bird", "horse", "rabbit", "puppy", "kitten", "pet", "mammal", "animal", "fur", "snout",
-        "whiskers", "carnivore", "dog breed", "cat breed", "livestock", "cow", "sheep", "goat", "hamster",
-        "parrot", "duck", "chicken", "pony", "squirrel", "deer", "fox", "wildlife"
-    )
 
     /** The eye of [face] to aim at: the nearer one when the head is turned, else the one closest to [centerX]. */
     private fun eyeOf(face: com.google.mlkit.vision.face.Face, centerX: Float): android.graphics.PointF? {
@@ -171,12 +158,18 @@ class EyeTracker {
                 val leftInImage = if (a.x <= b.x) a else b
                 val rightInImage = if (a.x <= b.x) b else a
                 val yaw = face.headEulerAngleY
-                when {
-                    // head turned toward the right of the picture: the left-hand eye is nearer
-                    yaw > 12f -> leftInImage
-                    yaw < -12f -> rightInImage
-                    else -> if (Math.abs(leftInImage.x - centerX) <= Math.abs(rightInImage.x - centerX)) leftInImage else rightInImage
+                // Sticky choice: a subject turning toward the camera passes through the middle, and the eye must not
+                // flip back and forth there (that made the focus jump). Only a clear turn (> 20 degrees) switches eye.
+                val side = when {
+                    yaw > 20f -> -1
+                    yaw < -20f -> 1
+                    lastSide != 0 -> lastSide
+                    yaw > 12f -> -1
+                    yaw < -12f -> 1
+                    else -> if (Math.abs(leftInImage.x - centerX) <= Math.abs(rightInImage.x - centerX)) -1 else 1
                 }
+                lastSide = side
+                if (side < 0) leftInImage else rightInImage
             }
             a != null -> a
             else -> b
@@ -185,14 +178,17 @@ class EyeTracker {
 
     /**
      * Takes ownership of [bitmap]. [onResult] runs on the main thread with the target or null.
+     * Face boxes are found first. Eye landmarks are only computed when [allowEye] is true, one or two faces are in the
+     * picture and the biggest face is 15-60% of the frame width; otherwise the result is face-only ([EyeDetection.hasEye]
+     * false) and the caller aims at the face.
      * [refine], when given, supplies a bigger copy of the same picture: the face box found on the small picture is
      * cut out of it and searched again, so the eye is located on a picture where the face is large.
      */
     fun detect(
         bitmap: Bitmap,
-        animals: Boolean,
         refine: (() -> Bitmap?)? = null,
         onError: (String) -> Unit = {},
+        allowEye: Boolean = true,
         onResult: (EyeDetection?) -> Unit
     ) {
         if (isBusy) {
@@ -209,74 +205,25 @@ class EyeTracker {
         }
         try {
             val image = InputImage.fromBitmap(bitmap, 0)
-            faceDetector.process(image)
+            faceOnlyDetector.process(image)
                 .addOnSuccessListener { faces ->
                     val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
-                    var result: EyeDetection? = null
-                    if (face != null) {
-                        val eye = eyeOf(face, w / 2f)
-                        val bb = face.boundingBox
-                        if (eye != null) {
-                            result = EyeDetection(
-                                (eye.x / w).coerceIn(0f, 1f), (eye.y / h).coerceIn(0f, 1f),
-                                (bb.exactCenterX() / w).coerceIn(0f, 1f), (bb.exactCenterY() / h).coerceIn(0f, 1f),
-                                (bb.width() / w).coerceIn(0f, 1f), (bb.height() / h).coerceIn(0f, 1f), false
-                            )
-                        }
-                        // Stage 2: look for the eye again inside the face box, on a bigger picture
-                        if (result != null && refine != null && bb.width() / w < 0.35f) {
-                            val big = try { refine() } catch (_: Throwable) { null }
-                            if (big != null) {
-                                val sx = big.width / w
-                                val sy = big.height / h
-                                val mx = bb.width() * 0.25f
-                                val my = bb.height() * 0.25f
-                                val x0 = ((bb.left - mx) * sx).toInt().coerceIn(0, big.width - 2)
-                                val y0 = ((bb.top - my) * sy).toInt().coerceIn(0, big.height - 2)
-                                val x1 = ((bb.right + mx) * sx).toInt().coerceIn(x0 + 1, big.width)
-                                val y1 = ((bb.bottom + my) * sy).toInt().coerceIn(y0 + 1, big.height)
-                                val crop = try {
-                                    Bitmap.createBitmap(big, x0, y0, x1 - x0, y1 - y0)
-                                } catch (_: Throwable) {
-                                    null
-                                }
-                                if (crop == null) {
-                                    big.recycle()
-                                    finish(result)
-                                    return@addOnSuccessListener
-                                }
-                                val first = result
-                                faceDetector.process(InputImage.fromBitmap(crop, 0))
-                                    .addOnSuccessListener { faces2 ->
-                                        val f2 = faces2.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
-                                        val e2 = if (f2 != null) eyeOf(f2, crop.width / 2f) else null
-                                        if (e2 != null) {
-                                            finish(
-                                                first.copy(
-                                                    eyeX = ((x0 + e2.x) / big.width).coerceIn(0f, 1f),
-                                                    eyeY = ((y0 + e2.y) / big.height).coerceIn(0f, 1f)
-                                                )
-                                            )
-                                        } else {
-                                            finish(first)
-                                        }
-                                    }
-                                    .addOnFailureListener { finish(first) }
-                                    .addOnCompleteListener {
-                                        crop.recycle()
-                                        big.recycle()
-                                    }
-                                return@addOnSuccessListener
-                            }
-                        }
+                    if (face == null) {
+                        lastSide = 0
+                        finish(null)
+                        return@addOnSuccessListener
                     }
-                    val now = SystemClock.elapsedRealtime()
-                    if (result != null || !animals || now - lastAnimalMs < 600) {
-                        finish(result)
+                    val count = faces.size
+                    val bb = face.boundingBox
+                    val fw = (bb.width() / w).coerceIn(0f, 1f)
+                    val cx = (bb.exactCenterX() / w).coerceIn(0f, 1f)
+                    val cy = (bb.exactCenterY() / h).coerceIn(0f, 1f)
+                    val faceOnly = EyeDetection(cx, cy, cx, cy, fw, (bb.height() / h).coerceIn(0f, 1f), false, count)
+                    if (!allowEye || count > 1 || fw < 0.15f || fw > 0.60f) {
+                        lastSide = 0
+                        finish(faceOnly)
                     } else {
-                        // no person: is there an animal? (checked about twice a second to stay light)
-                        lastAnimalMs = now
-                        findAnimal(image, w, h, ::finish, onError)
+                        detectEye(image, w, h, refine, count, faceOnly, ::finish)
                     }
                 }
                 .addOnFailureListener {
@@ -288,56 +235,87 @@ class EyeTracker {
         }
     }
 
-    private fun findAnimal(
+    /** Landmark pass: finds the eye of the main face, then looks again on a bigger crop of the face when it is small. */
+    private fun detectEye(
         image: InputImage,
         w: Float,
         h: Float,
-        finish: (EyeDetection?) -> Unit,
-        onError: (String) -> Unit
+        refine: (() -> Bitmap?)?,
+        count: Int,
+        fallback: EyeDetection,
+        finish: (EyeDetection?) -> Unit
     ) {
-        labeler.process(image)
-            .addOnSuccessListener { labels ->
-                val isAnimal = labels.any { it.text.lowercase() in animalWords }
-                if (!isAnimal) {
-                    finish(null)
-                    return@addOnSuccessListener
-                }
-                objects.process(image)
-                    .addOnSuccessListener { found ->
-                        // the biggest object that doesn't fill the whole picture
-                        val main = found
-                            .filter { it.boundingBox.width() < w * 0.98f || it.boundingBox.height() < h * 0.98f }
-                            .maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
-                        if (main == null) {
-                            finish(null)
-                        } else {
-                            val box = main.boundingBox
-                            // head area: horizontally centred, in the upper part of the animal
-                            finish(
-                                EyeDetection(
-                                    (box.exactCenterX() / w).coerceIn(0f, 1f),
-                                    ((box.top + box.height() * 0.30f) / h).coerceIn(0f, 1f),
-                                    (box.exactCenterX() / w).coerceIn(0f, 1f),
-                                    (box.exactCenterY() / h).coerceIn(0f, 1f),
-                                    (box.width() / w).coerceIn(0f, 1f),
-                                    (box.height() / h).coerceIn(0f, 1f),
-                                    true
-                                )
-                            )
+        faceDetector.process(image)
+            .addOnSuccessListener { faces ->
+                val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
+                var result: EyeDetection? = null
+                if (face != null) {
+                    val eye = eyeOf(face, w / 2f)
+                    val bb = face.boundingBox
+                    if (eye != null) {
+                        result = EyeDetection(
+                            (eye.x / w).coerceIn(0f, 1f), (eye.y / h).coerceIn(0f, 1f),
+                            (bb.exactCenterX() / w).coerceIn(0f, 1f), (bb.exactCenterY() / h).coerceIn(0f, 1f),
+                            (bb.width() / w).coerceIn(0f, 1f), (bb.height() / h).coerceIn(0f, 1f), true, count
+                        )
+                    }
+                    // Stage 2: look for the eye again inside the face box, on a bigger picture
+                    if (result != null && refine != null && bb.width() / w < 0.35f) {
+                        val big = try { refine() } catch (_: Throwable) { null }
+                        if (big != null) {
+                            val sx = big.width / w
+                            val sy = big.height / h
+                            val mx = bb.width() * 0.25f
+                            val my = bb.height() * 0.25f
+                            val x0 = ((bb.left - mx) * sx).toInt().coerceIn(0, big.width - 2)
+                            val y0 = ((bb.top - my) * sy).toInt().coerceIn(0, big.height - 2)
+                            val x1 = ((bb.right + mx) * sx).toInt().coerceIn(x0 + 1, big.width)
+                            val y1 = ((bb.bottom + my) * sy).toInt().coerceIn(y0 + 1, big.height)
+                            val crop = try {
+                                Bitmap.createBitmap(big, x0, y0, x1 - x0, y1 - y0)
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            if (crop == null) {
+                                big.recycle()
+                                finish(result)
+                                return@addOnSuccessListener
+                            }
+                            val first = result
+                            faceDetector.process(InputImage.fromBitmap(crop, 0))
+                                .addOnSuccessListener { faces2 ->
+                                    val f2 = faces2.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
+                                    val e2 = if (f2 != null) eyeOf(f2, crop.width / 2f) else null
+                                    if (e2 != null) {
+                                        finish(
+                                            first.copy(
+                                                eyeX = ((x0 + e2.x) / big.width).coerceIn(0f, 1f),
+                                                eyeY = ((y0 + e2.y) / big.height).coerceIn(0f, 1f)
+                                            )
+                                        )
+                                    } else {
+                                        finish(first)
+                                    }
+                                }
+                                .addOnFailureListener { finish(first) }
+                                .addOnCompleteListener {
+                                    crop.recycle()
+                                    big.recycle()
+                                }
+                            return@addOnSuccessListener
                         }
                     }
-                    .addOnFailureListener {
-                        onError(it.message ?: "object detection failed")
-                        finish(null)
-                    }
+                }
+                finish(result ?: fallback)
             }
-            .addOnFailureListener {
-                onError(it.message ?: "animal detection failed")
-                finish(null)
-            }
+            .addOnFailureListener { finish(fallback) }
     }
 
     fun close() {
+        try {
+            faceOnlyDetector.close()
+        } catch (_: Throwable) {
+        }
         try {
             faceDetector.close()
         } catch (_: Throwable) {

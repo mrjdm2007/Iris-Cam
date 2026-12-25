@@ -53,3 +53,60 @@ class AudioMeterView(ctx: Context) : View(ctx) {
         }
     }
 }
+
+/** Small live luma histogram (64 bins, shadows left, highlights right). Fed from a tiny copy of the preview. */
+class HistogramView(ctx: Context) : View(ctx) {
+    private val bins = 64
+    private val hist = FloatArray(bins)
+    private val density = resources.displayMetrics.density
+    private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xB31C1F25.toInt() }
+    private val bar = Paint().apply { color = 0xE6F3F0E8.toInt() }
+    private val clip = Paint().apply { color = 0xFFE53935.toInt() }
+    private val guide = Paint().apply {
+        color = 0x33FFFFFF
+        strokeWidth = 1f * density
+    }
+    private val tmp = IntArray(bins)
+
+    /** [pixels] ARGB of a small preview copy. */
+    fun update(pixels: IntArray, count: Int) {
+        java.util.Arrays.fill(tmp, 0)
+        for (i in 0 until count) {
+            val p = pixels[i]
+            val y = (77 * ((p shr 16) and 0xFF) + 150 * ((p shr 8) and 0xFF) + 29 * (p and 0xFF)) shr 8
+            tmp[(y * bins) shr 8]++
+        }
+        // slight smoothing over time so the shape does not flicker
+        var peak = 1f
+        for (i in 0 until bins) {
+            hist[i] = hist[i] * 0.4f + tmp[i] * 0.6f
+        }
+        // a few huge end bins (pure black / clipped white) would flatten everything else: scale to the 2nd highest
+        val sorted = hist.sortedDescending()
+        peak = maxOf(1f, sorted.getOrElse(1) { sorted[0] })
+        for (i in 0 until bins) hist[i] = minOf(hist[i], peak * 1.25f)
+        scale = peak * 1.25f
+        clipping = tmp[bins - 1] > count * 0.02f
+        invalidate()
+    }
+
+    private var scale = 1f
+    private var clipping = false
+
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        c.drawRoundRect(0f, 0f, w, h, 6 * density, 6 * density, bg)
+        val pad = 4 * density
+        val bw = (w - 2 * pad) / bins
+        val ph = h - 2 * pad
+        for (i in 0 until bins) {
+            val bh = (hist[i] / scale).coerceIn(0f, 1f) * ph
+            if (bh <= 0f) continue
+            val x = pad + i * bw
+            c.drawRect(x, h - pad - bh, x + bw * 0.85f, h - pad, if (clipping && i >= bins - 2) clip else bar)
+        }
+        c.drawLine(pad + (w - 2 * pad) / 2f, pad, pad + (w - 2 * pad) / 2f, h - pad, guide)
+    }
+}

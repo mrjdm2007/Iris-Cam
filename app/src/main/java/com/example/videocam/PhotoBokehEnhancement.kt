@@ -29,18 +29,30 @@ object PhotoBokehEnhancement {
 
     private data class Highlight(val x: Int, val y: Int, val color: Int, val brightness: Int)
 
-    fun apply(source: Bitmap, strength: Int, glow: Int, shape: Int): Bitmap? {
+    fun apply(source: Bitmap, strength: Int, glow: Int, shape: Int, pre: CutoutCache.Cutout? = null): Bitmap? {
         if (source.width < 16 || source.height < 16 || strength <= 0) return null
         val scale = min(1f, 1024f / max(source.width, source.height))
         val w = max(1, (source.width * scale).roundToInt())
         val h = max(1, (source.height * scale).roundToInt())
         val small = if (w == source.width && h == source.height) source else Bitmap.createScaledBitmap(source, w, h, true)
         try {
-            val result = Tasks.await(segmenter.process(InputImage.fromBitmap(small, 0)), 60, TimeUnit.SECONDS)
-            val buffer = result.foregroundConfidenceMask?.duplicate() ?: return null
-            val mask = FloatArray(w * h)
-            if (buffer.remaining() < mask.size) return null
-            buffer.get(mask)
+            // mask size (mw x mh) can differ from the working picture (w x h) when a shared cut-out is used
+            val mask: FloatArray
+            val mw: Int
+            val mh: Int
+            if (pre != null) {
+                mask = pre.mask
+                mw = pre.w
+                mh = pre.h
+            } else {
+                val result = Tasks.await(segmenter.process(InputImage.fromBitmap(small, 0)), 60, TimeUnit.SECONDS)
+                val buffer = result.foregroundConfidenceMask?.duplicate() ?: return null
+                mask = FloatArray(w * h)
+                if (buffer.remaining() < mask.size) return null
+                buffer.get(mask)
+                mw = w
+                mh = h
+            }
             val pixels = IntArray(w * h)
             small.getPixels(pixels, 0, w, 0, 0, w, h)
             val candidates = ArrayList<Highlight>()
@@ -48,7 +60,7 @@ object PhotoBokehEnhancement {
             // Sparse local-maximum search avoids treating large bright surfaces as bokeh.
             for (y in 3 until h - 3 step 3) {
                 for (x in 3 until w - 3 step 3) {
-                    if (mask[y * w + x] > 0.28f) continue
+                    if (mask[(y * mh / h) * mw + (x * mw / w)] > 0.28f) continue
                     val color = pixels[y * w + x]
                     val r = Color.red(color); val g = Color.green(color); val b = Color.blue(color)
                     val lum = (r * 299 + g * 587 + b * 114) / 1000
@@ -87,8 +99,14 @@ object PhotoBokehEnhancement {
                 pointData[offset + 5] = Color.blue(color) / 255f
                 pointData[offset + 6] = pointAlpha
             }
+            // detection ran on the reduced copy; the bokeh itself is drawn straight onto the FULL-size photo
+            val up = source.width.toFloat() / w
+            val fullPoints = pointData.copyOf()
+            for (i in 0 until fullPoints.size / 7) {
+                fullPoints[i * 7] *= up; fullPoints[i * 7 + 1] *= up; fullPoints[i * 7 + 2] *= up
+            }
             val gpuOutput = runCatching {
-                PhotoGpuProcessor.renderBokeh(small, pointData, shape, glowAmount)
+                PhotoGpuProcessor.renderBokeh(source, fullPoints, shape, glowAmount)
             }.getOrNull()
             val output = gpuOutput ?: run {
                 val overlay = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -120,16 +138,16 @@ object PhotoBokehEnhancement {
                     }
                     fill.maskFilter = null
                 }
-                val composite = PhotoGpuProcessor.compositeOverlay(small, overlay)
-                    ?: small.copy(Bitmap.Config.ARGB_8888, true).also {
-                        Canvas(it).drawBitmap(overlay, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
+                val composite = PhotoGpuProcessor.compositeOverlay(source, overlay)
+                    ?: source.copy(Bitmap.Config.ARGB_8888, true).also {
+                        Canvas(it).drawBitmap(overlay, null, android.graphics.Rect(0, 0, source.width, source.height), Paint(Paint.FILTER_BITMAP_FLAG))
                     }
                 overlay.recycle()
                 composite
             }
 
 
-            return if (small === source) output else Bitmap.createScaledBitmap(output, source.width, source.height, true).also { output.recycle() }
+            return output
         } finally {
             if (small !== source) small.recycle()
         }

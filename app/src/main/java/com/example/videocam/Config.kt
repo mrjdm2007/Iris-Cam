@@ -43,14 +43,18 @@ object Ratios {
 
 data class Config(
     var cameraId: String = "",
+    var hiddenUi: String = "",
+    var denoiseMode: Int = 1,            // 0 Off, 1 Basic (phone ISP / fused-image denoise), 2 Heavy (HDR: chroma micro-denoise, photo: DnCNN)
+    var portraitPhotoModel: Int = 0,     // photo portrait model: 0 = Basic (ML Kit), 1 = MODNet (LiteRT GPU)
     var width: Int = 3840,
     var height: Int = 2160,
     var fps: Int = 30,
     var bitrateMbps: Int = 50,
+    var encMode: Int = 0,            // video encoder bitrate mode: 0 VBR, 1 CBR, 2 CQ
     var hevc: Boolean = false,       // false = H.264, true = H.265
     var nrOff: Boolean = true,
+    var videoNr: Int = 2,            // when not off: 1 = standard (fast), 2 = high quality
     var stab: Int = 2,               // 0 = off, 2 = OIS + EIS where supported
-    var flat: Boolean = false,
     var manualExposure: Boolean = false, // video exposure only
     var photoExposureMode: Int = 0, // 0 = Auto (default), 1 = Smart, 2 = Manual
     var shutterDenom: Int = 50,      // shutter = 1/shutterDenom seconds
@@ -58,18 +62,23 @@ data class Config(
     var ev: Int = 0,                 // exposure compensation in camera steps (auto mode)
     var afFast: Boolean = false,
     var faceAf: Boolean = true,
+    var shutterAngle: Float = 0f,    // video: 0 = use shutterDenom, else degrees (follows the frame rate)
+    var lutPreviewOnly: Boolean = false, // LOG + look: false = the file is graded, true = the file stays flat
+    var logId: Int = 0,             // 0 = off, else ColourProfiles.LOGC3 / LOGC4 / AGX; the look goes on top
     var micId: Int = -1,
     var audioSource: Int = 0,        // 0 = camcorder, 1 = mic, 2 = unprocessed
-    var grid: Int = 0,
+    var grid: Int = 7,
     var ratio: Int = 0,              // cinematic shape of the video resolution (index into Ratios), 0 = 16:9
     var gridFlip: Int = 0,
-    var previewP: Int = 720,         // default preview stream height: 720p
+    var previewP: Int = 540,         // video preview stream height: 540p by default (light on the GPU/CPU)
+    var previewPhotoP: Int = 720,    // photo preview stream height: 720p by default
+    var filmGrainPct: Int = 100,     // vintage film looks: how much of the artificial grain to keep (0-100%)
     var antiband: Int = 0,           // 0 = auto, 1 = 50 Hz, 2 = 60 Hz, 3 = off
     var zoomMethod: Int = 0,         // 0 = zoom ratio, 1 = crop region
     var peak: Int = 0,               // focus peaking: 0 = off, 1 = low, 2 = medium, 3 = high
     var timer: Int = 0,              // self-timer seconds (0, 3, 5, 10)
     var mode: Int = 0,               // 0 = video, 1 = photo
-    var photoFormat: Int = 0,        // 0 = phone JPEG, 1 = RAW develop, 2 = Ultra HDR 4-frame bracket, 3 = native Ultra HDR JPEG_R
+    var photoFormat: Int = 0,        // 0 = phone JPEG, 1 = RAW develop, 2 = Ultra HDR 3-frame bracket, 3 = native Ultra HDR JPEG_R
     var saveDng: Boolean = false,
     var photoQuality: Int = 95,
     var photoW: Int = 0,             // 0 = default ~8 MP capture
@@ -88,7 +97,7 @@ data class Config(
     var backgroundTemperature: Int = 0,        // neutral temperature
     var portrait: Boolean = false,
     var scene: Int = 0,              // photo scene: 0 normal, 1 night, 2 astro, 3 multi-frame HDR fusion
-    var hdrFrames: Int = 4,          // four-frame Ultra HDR bracket
+    var hdrFrames: Int = 2,          // HDR bracket: 2 to 6 frames (Mertens), default 3
     var upscale: Boolean = true,     // default: upscale 8 MP photos to 12.6 MP
     var bw: Boolean = false,         // photo black and white, high contrast
     var blue: Boolean = false,        // cool blue cinematic photo filter
@@ -111,29 +120,99 @@ data class Config(
     var edgeLevel: Int = 0,          // video edge enhancement: 0 off, 1 standard (camera default), 2 high
     var photoEdgeLevel: Int = 1,     // photo edge enhancement: 0 off, 1 standard (camera default), 2 high
     var sensorOutput: Boolean = false, // image menu: no processing (sensor output); portrait and bokeh stay on
-    var highlightMeter: Boolean = false, // highlight-weighted metering: exposure follows how much of the picture clips
+    var zsl: Boolean = true,             // Tools > ZSL: zero shutter lag for ordinary JPEG photos (where the camera supports it)
+    var highlightMeter: Boolean = true,  // highlight-weighted metering: exposure follows how much of the picture clips
     var videoSaturation: Int = 100,      // video saturation in %, 100 = the camera's own colours (works through the GPU renderer)
     var outH: Int = 0,                 // 0 = record at the camera size; otherwise record this height (16:9) rendered by the GPU
     var portraitVideo: Boolean = false, // video: subtle background blur from selfie segmentation (1080p30 and below)
     var portraitVideoBlur: Int = 10,    // portrait video blur amount 0..100 (10 = very subtle)
+    var portraitVideoHeavy: Boolean = false,   // portrait video model at 1080p/1440p 30 fps: false = Basic, true = Heavy (alpha matting + edge refinement)
+    var zebra: Int = 0, // highlight stripes threshold in percent, 0 = off
+    var openGate: Boolean = false, // video: full 4:3 sensor picture
+    var segFps: Int = 7, // portrait video: segmentation masks per second (5-30)
     var portraitVideoSubject: Boolean = false, // portrait video: also find objects (Subject Segmentation, heavier) instead of people only
     var sensorDisableStab: Boolean = false, // sensor output: also switch stabilization off (default: keep it)
     var sensorDisableNr: Boolean = false,   // sensor output: also switch noise reduction off (default: keep it)
     var chromaticAberrationCorrection: Boolean = true, // request ISP lateral colour-fringe correction
     var lensKeys: Boolean = false,   // show the 0.5x / 1x / 2.7x shortcut buttons
     var haptics: Boolean = true,     // subtle shutter and manual slider feedback
-    var ver: Int = 18
+    var smartFocus: Int = 0,
+    var smartFocusSec: Int = 2,
+    var gentleExposure: Boolean = false, // video: exposure changes ramp over 3 seconds instead of jumping
+    var superSteadyHeavy: Boolean = false, // Super steady strength: false = Subtle (1440p crop, camera EIS + OIS), true = Heavy (3K crop, gyro + rolling shutter)
+    var superSteady: Boolean = false,   // gyro stabilization: record 4K, stabilize, output 1080p
+    var superSteadyInvert: Boolean = false, // debug: invert the gyro correction
+    var exactPreview: Boolean = false,   // PREVIEW button: 1080p preview that shows exactly what will be recorded / saved (LUT, portrait cut-out, ...)
+    var autoLut: Boolean = true,         // video: LUT strength follows the scene (outdoors 25%, indoors 35%)
+    var evExtra: Float = 0f,             // exposure compensation (stops) beyond the camera's own EV range, applied digitally
+    var portraitSmart: Boolean = true,   // portrait blur: true = Smart blur (distance based algorithm), false = Manual (fixed amount)
+    var eyeRadialBlur: Boolean = false,  // subtle radial blur centred on the detected eye (photo mode only)
+    var bgToneLevel: Int = 0,            // subtle background tone-down for portrait blur: 0 off, 1 subtle, 2 medium, 3 strong
+    var highlightRollOff: Int = 0,       // pre-LUT highlight shoulder: 0 off, 1 Reinhard knee, 2 filmic
+    var skinLock: Int = 0,               // skin-tone hue lock: 0 off, 1..3 = 20/30/40%
+    var purkinje: Int = 0,               // Purkinje shift (mesopic low-light colour shift): 0 off, 1..3
+    var ver: Int = 24
 ) {
+    private fun angleOn() = shutterAngle > 0f && mode == 0
+
+    fun shutterNs(): Long = if (angleOn()) (1e9 * shutterAngle / (360.0 * fps)).toLong() else (1e9 / shutterDenom).toLong()
+
+    /** The "1/x" shown on screen for the manual shutter. */
+    fun shownShutterDenom(): Int = if (angleOn()) Math.round(360f * fps / shutterAngle) else shutterDenom
+
+    // A creative LUT is made for a normal picture: on flat log it looks washed out. The log here is made from the
+    // phone's finished picture, so converting it back gives that picture again, and the look then goes on it.
+    /** The LOG profile that goes into the saved file when [look] is selected. */
+    fun logInFile(look: Int): Int = if (ColourProfiles.isFlatLog(logId) && look > 0 && !lutPreviewOnly) 0 else logId
+
+    /** The look that goes into the saved file. */
+    fun lookInFile(look: Int): Int = if (ColourProfiles.isFlatLog(logId) && look > 0 && lutPreviewOnly) 0 else look
+
+    fun resetVideo() {
+        val d = Config()
+        width = d.width; height = d.height; outH = d.outH; openGate = d.openGate; ratio = d.ratio
+        fps = d.fps; bitrateMbps = d.bitrateMbps; encMode = d.encMode; hevc = d.hevc
+        nrOff = d.nrOff; videoNr = d.videoNr; stab = d.stab; edgeLevel = d.edgeLevel
+        manualExposure = d.manualExposure; shutterDenom = d.shutterDenom; shutterAngle = d.shutterAngle
+        iso = d.iso; ev = d.ev; evExtra = d.evExtra; gentleExposure = d.gentleExposure
+        previewP = d.previewP; videoSaturation = d.videoSaturation; filterIntensity = d.filterIntensity; autoLut = d.autoLut
+        videoContrast = d.videoContrast; videoContrastByLens = mutableMapOf()
+        portraitVideo = d.portraitVideo; portraitVideoBlur = d.portraitVideoBlur; portraitVideoHeavy = d.portraitVideoHeavy
+        portraitVideoSubject = d.portraitVideoSubject; segFps = d.segFps
+        superSteady = d.superSteady; superSteadyHeavy = d.superSteadyHeavy; superSteadyInvert = d.superSteadyInvert
+        micId = d.micId; audioSource = d.audioSource
+    }
+
+    fun resetPhoto() {
+        val d = Config()
+        photoExposureMode = d.photoExposureMode; iso = d.iso; ev = d.ev; evExtra = d.evExtra
+        previewPhotoP = d.previewPhotoP; photoFormat = d.photoFormat; saveDng = d.saveDng; photoQuality = d.photoQuality
+        photoW = d.photoW; photoH = d.photoH; flashMode = d.flashMode; timer = d.timer; zsl = d.zsl
+        photoNr = d.photoNr; photoNrOff = d.photoNrOff; denoiseMode = d.denoiseMode; photoEdgeLevel = d.photoEdgeLevel
+        photoFilterIntensity = d.photoFilterIntensity; photoContrast = d.photoContrast; photoContrastByLens = mutableMapOf()
+        scene = d.scene; hdrFrames = d.hdrFrames; upscale = d.upscale; smartIso = d.smartIso; fastMovingObjects = d.fastMovingObjects
+        bw = d.bw; blue = d.blue; glow = d.glow; photoLook = d.photoLook
+        portraitPhotoModeEnabled = d.portraitPhotoModeEnabled; portraitPhotoModel = d.portraitPhotoModel
+        portraitBlurPercent = d.portraitBlurPercent; eyeRadialBlur = d.eyeRadialBlur
+        bokehEnhancementEnabled = d.bokehEnhancementEnabled; bokehStrength = d.bokehStrength; bokehGlow = d.bokehGlow; bokehShape = d.bokehShape
+        backgroundColorShiftEnabled = d.backgroundColorShiftEnabled; backgroundHueShift = d.backgroundHueShift
+        backgroundSaturation = d.backgroundSaturation; backgroundTemperature = d.backgroundTemperature
+    }
+
     fun copyFrom(o: Config) {
         cameraId = o.cameraId
+        hiddenUi = o.hiddenUi
+        denoiseMode = o.denoiseMode
+        portraitPhotoModel = o.portraitPhotoModel
         width = o.width
         height = o.height
         fps = o.fps
         bitrateMbps = o.bitrateMbps
         hevc = o.hevc
+        encMode = o.encMode
         nrOff = o.nrOff
+        videoNr = o.videoNr
         stab = o.stab
-        flat = o.flat
         manualExposure = o.manualExposure
         photoExposureMode = o.photoExposureMode
         shutterDenom = o.shutterDenom
@@ -141,12 +220,17 @@ data class Config(
         ev = o.ev
         afFast = o.afFast
         faceAf = o.faceAf
+        shutterAngle = o.shutterAngle
+        logId = o.logId
+        lutPreviewOnly = o.lutPreviewOnly
         micId = o.micId
         audioSource = o.audioSource
         grid = o.grid
         ratio = o.ratio
         gridFlip = o.gridFlip
         previewP = o.previewP
+        previewPhotoP = o.previewPhotoP
+        filmGrainPct = o.filmGrainPct
         antiband = o.antiband
         zoomMethod = o.zoomMethod
         peak = o.peak
@@ -194,30 +278,54 @@ data class Config(
         edgeLevel = o.edgeLevel
         photoEdgeLevel = o.photoEdgeLevel
         sensorOutput = o.sensorOutput
+        zsl = o.zsl
         highlightMeter = o.highlightMeter
         videoSaturation = o.videoSaturation
         outH = o.outH
         portraitVideo = o.portraitVideo
         portraitVideoBlur = o.portraitVideoBlur
         portraitVideoSubject = o.portraitVideoSubject
+        segFps = o.segFps
+        openGate = o.openGate
+        zebra = o.zebra
+        portraitVideoHeavy = o.portraitVideoHeavy
         sensorDisableStab = o.sensorDisableStab
         sensorDisableNr = o.sensorDisableNr
         chromaticAberrationCorrection = o.chromaticAberrationCorrection
         lensKeys = o.lensKeys
         haptics = o.haptics
+        gentleExposure = o.gentleExposure
+        smartFocus = o.smartFocus
+        smartFocusSec = o.smartFocusSec
+        portraitSmart = o.portraitSmart
+        eyeRadialBlur = o.eyeRadialBlur
+        bgToneLevel = o.bgToneLevel
+        highlightRollOff = o.highlightRollOff
+        skinLock = o.skinLock
+        purkinje = o.purkinje
+        evExtra = o.evExtra
+        autoLut = o.autoLut
+        exactPreview = o.exactPreview
+        superSteady = o.superSteady
+        superSteadyHeavy = o.superSteadyHeavy
+        superSteadyInvert = o.superSteadyInvert
         ver = o.ver
     }
 
     fun toJson(): String = JSONObject()
         .put("cameraId", cameraId)
+        .put("hiddenUi", hiddenUi)
+        .put("denoiseMode", denoiseMode)
+        .put("portraitPhotoModel", portraitPhotoModel)
         .put("width", width)
         .put("height", height)
         .put("fps", fps)
         .put("bitrateMbps", bitrateMbps)
         .put("hevc", hevc)
+        .put("encMode", encMode)
         .put("nrOff", nrOff)
+        .put("videoNr", videoNr)
         .put("stab", stab)
-        .put("flat", flat)
         .put("manualExposure", manualExposure)
         .put("photoExposureMode", photoExposureMode.coerceIn(0, 2))
         .put("shutterDenom", shutterDenom)
@@ -225,12 +333,17 @@ data class Config(
         .put("ev", ev)
         .put("afFast", afFast)
         .put("faceAf", faceAf)
+        .put("shutterAngle", shutterAngle.toDouble())
+        .put("logId", logId)
+        .put("lutPreviewOnly", lutPreviewOnly)
         .put("micId", micId)
         .put("audioSource", audioSource)
         .put("grid", grid)
         .put("ratio", ratio)
         .put("gridFlip", gridFlip)
         .put("previewP", previewP)
+        .put("previewPhotoP", previewPhotoP)
+        .put("filmGrainPct", filmGrainPct)
         .put("antiband", antiband)
         .put("zoomMethod", zoomMethod)
         .put("peak", peak)
@@ -278,17 +391,37 @@ data class Config(
         .put("edgeLevel", edgeLevel)
         .put("photoEdgeLevel", photoEdgeLevel)
         .put("sensorOutput", sensorOutput)
+        .put("zsl", zsl)
         .put("highlightMeter", highlightMeter)
         .put("videoSaturation", videoSaturation)
         .put("outH", outH)
         .put("portraitVideo", portraitVideo)
         .put("portraitVideoBlur", portraitVideoBlur)
         .put("portraitVideoSubject", portraitVideoSubject)
+        .put("segFps", segFps)
+        .put("openGate", openGate)
+        .put("zebra", zebra)
+        .put("portraitVideoHeavy", portraitVideoHeavy)
         .put("sensorDisableStab", sensorDisableStab)
         .put("sensorDisableNr", sensorDisableNr)
         .put("chromaticAberrationCorrection", chromaticAberrationCorrection)
         .put("lensKeys", lensKeys)
         .put("haptics", haptics)
+        .put("gentleExposure", gentleExposure)
+        .put("smartFocus", smartFocus)
+        .put("smartFocusSec", smartFocusSec)
+        .put("portraitSmart", portraitSmart)
+        .put("eyeRadialBlur", eyeRadialBlur)
+        .put("bgToneLevel", bgToneLevel)
+        .put("highlightRollOff", highlightRollOff)
+        .put("skinLock", skinLock)
+        .put("purkinje", purkinje)
+        .put("evExtra", evExtra.toDouble())
+        .put("autoLut", autoLut)
+        .put("exactPreview", exactPreview)
+        .put("superSteady", superSteady)
+        .put("superSteadyHeavy", superSteadyHeavy)
+        .put("superSteadyInvert", superSteadyInvert)
         .put("ver", ver)
         .toString()
 
@@ -308,7 +441,7 @@ data class Config(
             val oldVersion = o.optInt("ver", 0)
             // Upgrade only the old untouched Natural/100% default; preserve explicitly selected looks.
             val migrateDefaultLook = oldVersion < 2 && storedFilter == 0 && o.optInt("filterIntensity", 100) == 100
-            val selectedFilter = if (migrateDefaultLook) 18 else storedFilter.coerceIn(0, 35).let { if (it == 30) 0 else it }
+            val selectedFilter = if (migrateDefaultLook) 18 else storedFilter.coerceIn(0, 43).let { if (it == 30 || it == 43) 0 else it }
             val storedVideoIntensity = o.optInt("filterIntensity", if (migrateDefaultLook) 25 else d.filterIntensity).coerceIn(0, 100)
             val storedPhotoIntensity = o.optInt("photoFilterIntensity", d.photoFilterIntensity).coerceIn(0, 100)
             // Version 3: raise only the untouched previous Zeiss defaults.
@@ -353,14 +486,19 @@ data class Config(
             } ?: mutableMapOf()
             return Config(
                 cameraId = o.optString("cameraId", d.cameraId),
+                hiddenUi = o.optString("hiddenUi", ""),
+                denoiseMode = o.optInt("denoiseMode", 1).coerceIn(0, 2),
+                hdrFrames = o.optInt("hdrFrames", 2).coerceIn(2, 6),
+                portraitPhotoModel = o.optInt("portraitPhotoModel", 0).coerceIn(0, 1),
                 width = o.optInt("width", d.width),
                 height = o.optInt("height", d.height),
                 fps = o.optInt("fps", d.fps),
                 bitrateMbps = o.optInt("bitrateMbps", d.bitrateMbps),
                 hevc = o.optBoolean("hevc", d.hevc),
+                encMode = o.optInt("encMode", d.encMode).coerceIn(0, 2),
                 nrOff = o.optBoolean("nrOff", d.nrOff),
+                videoNr = o.optInt("videoNr", 2).coerceIn(1, 2),
                 stab = o.optInt("stab", d.stab),
-                flat = o.optBoolean("flat", d.flat),
                 manualExposure = o.optBoolean("manualExposure", d.manualExposure),
                 photoExposureMode = o.optInt("photoExposureMode", if (o.optInt("mode", d.mode) == 1 && o.optBoolean("manualExposure", false)) 2 else 0).coerceIn(0, 2).let { if (oldVersion < 17 && it == 1) 0 else it },
                 shutterDenom = o.optInt("shutterDenom", d.shutterDenom),
@@ -368,12 +506,18 @@ data class Config(
                 ev = o.optInt("ev", d.ev),
                 afFast = o.optBoolean("afFast", d.afFast),
                 faceAf = if (oldVersion < 7) true else o.optBoolean("faceAf", d.faceAf),
+                shutterAngle = o.optDouble("shutterAngle", 0.0).toFloat(),
+                lutPreviewOnly = o.optBoolean("lutPreviewOnly", false),
+                logId = o.optInt("logId", 0).let { if (it in 43..45) it else 0 },
                 micId = o.optInt("micId", d.micId),
                 audioSource = o.optInt("audioSource", d.audioSource),
                 grid = o.optInt("grid", d.grid),
                 ratio = o.optInt("ratio", d.ratio),
                 gridFlip = o.optInt("gridFlip", d.gridFlip),
-                previewP = o.optInt("previewP", d.previewP),
+                // v19: the untouched 720p default becomes 480p; an explicit 1080p/480p choice is kept
+                previewP = o.optInt("previewP", d.previewP).let { if (oldVersion < 19 && it == 720) 540 else if (oldVersion < 24 && it == 480) 540 else it },
+                previewPhotoP = o.optInt("previewPhotoP", d.previewPhotoP),
+                filmGrainPct = o.optInt("filmGrainPct", d.filmGrainPct).coerceIn(0, 100),
                 antiband = o.optInt("antiband", d.antiband),
                 zoomMethod = o.optInt("zoomMethod", d.zoomMethod),
                 peak = o.optInt("peak", d.peak),
@@ -398,7 +542,6 @@ data class Config(
                 backgroundTemperature = (o.optInt("backgroundTemperature", d.backgroundTemperature).let { if (it == 4) 0 else it }).coerceIn(-100, 100),
                 portrait = o.optBoolean("portrait", d.portrait),
                 scene = o.optInt("scene", d.scene),
-                hdrFrames = 4,
                 upscale = if (o.optInt("ver", 0) < 1) true else o.optBoolean("upscale", d.upscale),
                 bw = selectedFilter == 1,
                 blue = false,
@@ -418,22 +561,44 @@ data class Config(
                 fastMovingObjects = o.optBoolean("fastMovingObjects", d.fastMovingObjects),
                 photoLook = 0,
                 photoNr = o.optInt("photoNr", if (o.optBoolean("photoNrOff", false)) 0 else d.photoNr),
-                edgeLevel = o.optInt("edgeLevel", d.edgeLevel).coerceIn(0, 2),
+                // v19: video edge enhancement "Off" was the old default and made footage softer than the camera's
+                // own pipeline; move untouched "Off" to the camera default (Standard).
+                edgeLevel = if (oldVersion < 22) 0 else o.optInt("edgeLevel", 0).coerceIn(0, 2), // video edge enhancement is off by default
                 photoEdgeLevel = o.optInt("photoEdgeLevel", d.photoEdgeLevel).coerceIn(0, 2),
                 sensorOutput = o.optBoolean("sensorOutput", d.sensorOutput),
-                highlightMeter = o.optBoolean("highlightMeter", d.highlightMeter),
+                zsl = o.optBoolean("zsl", d.zsl),
+                highlightMeter = if (oldVersion < 23) true else o.optBoolean("highlightMeter", d.highlightMeter),
                 videoSaturation = o.optInt("videoSaturation", d.videoSaturation).coerceIn(0, 200),
                 outH = o.optInt("outH", d.outH).coerceIn(0, 2160),
                 portraitVideo = o.optBoolean("portraitVideo", d.portraitVideo),
                 portraitVideoBlur = o.optInt("portraitVideoBlur", d.portraitVideoBlur).coerceIn(0, 100)
                     .let { if (oldVersion < 18 && it == 15) 10 else it },
+                zebra = o.optInt("zebra", d.zebra).coerceIn(0, 100),
+                openGate = o.optBoolean("openGate", d.openGate),
+                segFps = o.optInt("segFps", d.segFps).coerceIn(5, 30),
                 portraitVideoSubject = o.optBoolean("portraitVideoSubject", d.portraitVideoSubject),
+                portraitVideoHeavy = o.optBoolean("portraitVideoHeavy", d.portraitVideoHeavy),
                 sensorDisableStab = o.optBoolean("sensorDisableStab", d.sensorDisableStab),
                 sensorDisableNr = o.optBoolean("sensorDisableNr", d.sensorDisableNr),
                 chromaticAberrationCorrection = o.optBoolean("chromaticAberrationCorrection", d.chromaticAberrationCorrection),
                 lensKeys = o.optBoolean("lensKeys", d.lensKeys),
                 haptics = o.optBoolean("haptics", d.haptics),
-                ver = maxOf(14, o.optInt("ver", d.ver))
+                gentleExposure = o.optBoolean("gentleExposure", d.gentleExposure) && o.optInt("antiband", d.antiband) in 1..2,
+                smartFocus = o.optInt("smartFocus", 0),
+                smartFocusSec = o.optInt("smartFocusSec", 2),
+                portraitSmart = o.optBoolean("portraitSmart", d.portraitSmart),
+                eyeRadialBlur = o.optBoolean("eyeRadialBlur", false),
+                bgToneLevel = o.optInt("bgToneLevel", 0).coerceIn(0, 3),
+                highlightRollOff = o.optInt("highlightRollOff", 0).coerceIn(0, 2),
+                skinLock = o.optInt("skinLock", 0).coerceIn(0, 3),
+                purkinje = o.optInt("purkinje", 0).coerceIn(0, 3),
+                evExtra = o.optDouble("evExtra", 0.0).toFloat().coerceIn(-8f, 8f),
+                autoLut = o.optBoolean("autoLut", d.autoLut),
+                exactPreview = o.optBoolean("exactPreview", d.exactPreview),
+                superSteady = o.optBoolean("superSteady", false),
+                superSteadyHeavy = o.optBoolean("superSteadyHeavy", false),
+                superSteadyInvert = o.optBoolean("superSteadyInvert", false),
+                ver = maxOf(24, o.optInt("ver", d.ver)) // stamp the current schema so one-time migrations do not repeat
             )
         }
     }

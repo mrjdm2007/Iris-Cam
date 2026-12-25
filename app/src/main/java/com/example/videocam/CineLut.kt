@@ -31,13 +31,39 @@ import kotlin.math.sqrt
  */
 object CineLut {
     const val CUSTOM_ID = 32
+    const val FILM_ROSE = 36
+    const val FILM_TEAL = 37
+    const val FILM_MIST = 38
+    const val FILM_LAVENDER = 39
+    const val IR_COLOUR = 40
+    const val IR_MONO = 41
+    const val RAW_MONO = 42
     private const val N = 33
     private const val CUSTOM_FILE = "custom_look.cube"
 
     /** [floats] is n*n*n RGB triples, red fastest (the .cube ordering). */
-    class Data(val n: Int, val floats: FloatArray) {
+    /** [pure] = a colour profile: applied at full strength with no roll-off or skin lock mixed in. */
+    class Data(val n: Int, val floats: FloatArray, val pure: Boolean = false) {
         /** RGBA8 strip for GL: width n*n, height n, texel (b*n + r, g). */
         val strip: ByteArray = buildStrip(n, floats)
+
+        /** Same strip as RGBA half floats (bit patterns): no 8-bit rounding of the 33^3 nodes. Built on first use. */
+        val half: ShortArray by lazy { buildHalfStrip(n, floats) }
+    }
+
+    @android.annotation.SuppressLint("NewApi")
+    private fun buildHalfStrip(n: Int, f: FloatArray): ShortArray {
+        val out = ShortArray(n * n * n * 4)
+        val one = android.util.Half.toHalf(1f)
+        for (b in 0 until n) for (g in 0 until n) for (r in 0 until n) {
+            val src = ((b * n + g) * n + r) * 3
+            val dst = (g * n * n + b * n + r) * 4
+            out[dst] = android.util.Half.toHalf(f[src].coerceIn(0f, 1f))
+            out[dst + 1] = android.util.Half.toHalf(f[src + 1].coerceIn(0f, 1f))
+            out[dst + 2] = android.util.Half.toHalf(f[src + 2].coerceIn(0f, 1f))
+            out[dst + 3] = one
+        }
+        return out
     }
 
     private fun q(v: Float): Int = (v.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
@@ -133,6 +159,103 @@ object CineLut {
         )
     )
 
+
+    // ---------- vintage film looks (fitted to four reference film stills) ----------
+
+    /** Per-channel tone curves (at [XS]) plus saturation. The tints, black lift and highlight roll-off come from the curves. */
+    private class FilmParams(val r: FloatArray, val g: FloatArray, val b: FloatArray, val sat: Float)
+
+    private val film: Map<Int, FilmParams> = mapOf(
+        // Faded rose: magenta-pink wash, soft lifted blacks, low highlights (warm 90s print)
+        FILM_ROSE to FilmParams(
+            floatArrayOf(0.085f, 0.110f, 0.175f, 0.300f, 0.440f, 0.570f, 0.680f, 0.760f, 0.815f, 0.855f),
+            floatArrayOf(0.055f, 0.080f, 0.140f, 0.250f, 0.380f, 0.500f, 0.610f, 0.690f, 0.745f, 0.785f),
+            floatArrayOf(0.065f, 0.090f, 0.150f, 0.265f, 0.395f, 0.520f, 0.625f, 0.705f, 0.760f, 0.800f),
+            0.90f
+        ),
+        // Cross-processed teal: cyan highlights, green mids, purple shadows, red crushed in the highlights, high saturation
+        FILM_TEAL to FilmParams(
+            floatArrayOf(0.085f, 0.100f, 0.135f, 0.205f, 0.295f, 0.375f, 0.440f, 0.490f, 0.525f, 0.550f),
+            floatArrayOf(0.030f, 0.050f, 0.110f, 0.240f, 0.400f, 0.560f, 0.700f, 0.800f, 0.865f, 0.910f),
+            floatArrayOf(0.095f, 0.110f, 0.150f, 0.250f, 0.380f, 0.500f, 0.620f, 0.700f, 0.760f, 0.805f),
+            1.12f
+        ),
+        // Sea mist: muted green-teal, low saturation, lifted blacks, soft cool highlights
+        FILM_MIST to FilmParams(
+            floatArrayOf(0.120f, 0.135f, 0.175f, 0.265f, 0.385f, 0.500f, 0.600f, 0.675f, 0.730f, 0.770f),
+            floatArrayOf(0.100f, 0.120f, 0.170f, 0.280f, 0.415f, 0.550f, 0.670f, 0.760f, 0.820f, 0.865f),
+            floatArrayOf(0.140f, 0.155f, 0.195f, 0.285f, 0.405f, 0.530f, 0.640f, 0.720f, 0.780f, 0.820f),
+            0.78f
+        ),
+        // Lavender haze: strong blue/violet lift in the blacks, periwinkle highlights, low contrast
+        FILM_LAVENDER to FilmParams(
+            floatArrayOf(0.110f, 0.125f, 0.165f, 0.260f, 0.365f, 0.465f, 0.535f, 0.585f, 0.625f, 0.655f),
+            floatArrayOf(0.120f, 0.135f, 0.175f, 0.275f, 0.385f, 0.485f, 0.565f, 0.625f, 0.665f, 0.695f),
+            floatArrayOf(0.220f, 0.235f, 0.275f, 0.360f, 0.460f, 0.575f, 0.675f, 0.745f, 0.795f, 0.825f),
+            0.82f
+        )
+    )
+
+    private fun generateFilm(p: FilmParams, flat: Boolean): Data {
+        val cr = Curve(XS, p.r)
+        val cg = Curve(XS, p.g)
+        val cb = Curve(XS, p.b)
+        val f = FloatArray(N * N * N * 3)
+        for (b in 0 until N) for (g in 0 until N) for (r in 0 until N) {
+            var ri = r / (N - 1f)
+            var gi = g / (N - 1f)
+            var bi = b / (N - 1f)
+            if (flat) {
+                ri = flatInv(ri); gi = flatInv(gi); bi = flatInv(bi)
+            }
+            val ro = cr.eval(ri)
+            val go = cg.eval(gi)
+            val bo = cb.eval(bi)
+            val l = 0.2126f * ro + 0.7152f * go + 0.0722f * bo
+            val i = ((b * N + g) * N + r) * 3
+            f[i] = (l + (ro - l) * p.sat).coerceIn(0f, 1f)
+            f[i + 1] = (l + (go - l) * p.sat).coerceIn(0f, 1f)
+            f[i + 2] = (l + (bo - l) * p.sat).coerceIn(0f, 1f)
+        }
+        return Data(N, f)
+    }
+
+    // ---------- infrared looks ----------
+
+    /** Foliage-bright, sky-dark "infrared" brightness from visible RGB (green reflects strongly, blue is absorbed). */
+    private fun irLevel(r: Float, g: Float, b: Float): Float = (0.25f * r + 1.0f * g - 0.55f * b + 0.10f).coerceIn(0f, 1f)
+
+    private fun generateIr(colour: Boolean, flat: Boolean): Data {
+        val f = FloatArray(N * N * N * 3)
+        for (b in 0 until N) for (g in 0 until N) for (r in 0 until N) {
+            var ri = r / (N - 1f)
+            var gi = g / (N - 1f)
+            var bi = b / (N - 1f)
+            if (flat) {
+                ri = flatInv(ri); gi = flatInv(gi); bi = flatInv(bi)
+            }
+            val ir = irLevel(ri, gi, bi)
+            val i = ((b * N + g) * N + r) * 3
+            if (colour) {
+                // false-colour infrared: foliage turns pink/red, sky and water cyan, skin pale and warm
+                val oR = ir
+                val oG = 0.88f * bi + 0.10f * ri - 0.15f * ir
+                val oB = 0.60f * bi + 0.34f * ir + 0.10f * ri
+                f[i] = oR.coerceIn(0f, 1f)
+                f[i + 1] = oG.coerceIn(0f, 1f)
+                f[i + 2] = oB.coerceIn(0f, 1f)
+            } else {
+                // black and white infrared: bright glowing foliage, deep dark sky, gentle S-curve
+                val s = ir * ir * (3f - 2f * ir)
+                val v = (ir * 0.45f + s * 0.55f).coerceIn(0f, 1f)
+                f[i] = v
+                f[i + 1] = v
+                f[i + 2] = v
+            }
+        }
+        return Data(N, f)
+    }
+
     private val cache = HashMap<Int, Data>()
 
     @Volatile
@@ -144,7 +267,7 @@ object CineLut {
     fun has(id: Int): Boolean = get(id) != null
 
     /** True for the three built-in cinema looks (they are designed to be applied to flat video). */
-    fun isBuiltin(id: Int): Boolean = params.containsKey(id)
+    fun isBuiltin(id: Int): Boolean = params.containsKey(id) || film.containsKey(id) || id == IR_COLOUR || id == IR_MONO
 
     /**
      * [flat] = the incoming picture was recorded with the flat tone curve, so the LUT starts by undoing it.
@@ -165,6 +288,10 @@ object CineLut {
             }
             return custom
         }
+        if (ColourProfiles.isColour(id)) return cache.getOrPut(id) { Data(N, ColourProfiles.build(id, N), true) }
+        val fp = film[id]
+        if (fp != null) return cache.getOrPut(if (flat) id + 100 else id) { generateFilm(fp, flat) }
+        if (id == IR_COLOUR || id == IR_MONO) return cache.getOrPut(if (flat) id + 100 else id) { generateIr(id == IR_COLOUR, flat) }
         val p = params[id] ?: return null
         return cache.getOrPut(if (flat) id + 100 else id) { generate(p, flat) }
     }
@@ -262,6 +389,37 @@ object CineLut {
         out[2] = oB
     }
 
+    /**
+     * The LOG layer with a look on top of it, as one LUT: [look] sees the log picture. [matrix] is used for looks
+     * that are colour matrices rather than LUTs.
+     */
+    @Synchronized
+    fun stack(logId: Int, look: Int, strength: Float, matrix: FloatArray?): Data? {
+        val base = get(logId) ?: return null
+        if (look <= 0 || strength <= 0f) return base
+        val key = java.util.Objects.hash(logId, look, (strength * 100).toInt(), matrix?.contentHashCode() ?: 0).and(0x3FFFFFFF) or 0x40000000
+        cache[key]?.let { return it }
+        val top = get(look)
+        if (top == null && matrix == null) return base
+        val out = base.floats.copyOf()
+        val v = FloatArray(3)
+        val c = FloatArray(3)
+        var i = 0
+        while (i < out.size) {
+            for (k in 0..2) { v[k] = out[i + k]; c[k] = v[k] }
+            if (top != null) ColourProfiles.lookup(top.floats, top.n, c)
+            else for (k in 0..2) c[k] = matrix!![k * 5] * v[0] + matrix[k * 5 + 1] * v[1] + matrix[k * 5 + 2] * v[2] + matrix[k * 5 + 4] / 255f
+            val s = if (top != null) strength else 1f // a matrix already carries its strength
+            for (k in 0..2) out[i + k] = (v[k] + (c[k] - v[k]) * s).coerceIn(0f, 1f)
+            i += 3
+        }
+        cache.keys.removeAll { it >= 0x40000000 } // only the combination in use is kept
+        return Data(base.n, out, true).also { cache[key] = it }
+    }
+
+    /** Colour profiles ignore the look strength slider. */
+    fun strength(id: Int, percent: Int) = if (ColourProfiles.isColour(id)) 100 else percent
+
     /** Apply a LUT to a saved still. [strength] is 0..100. */
     fun applyBitmap(src: Bitmap, d: Data, strength: Int): Bitmap {
         val amount = strength.coerceIn(0, 100) / 100f
@@ -269,22 +427,31 @@ object CineLut {
         val w = src.width
         val h = src.height
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val row = IntArray(w)
-        val rgb = FloatArray(3)
-        for (y in 0 until h) {
-            src.getPixels(row, 0, w, 0, y, w, 1)
-            for (x in 0 until w) {
-                val px = row[x]
-                val r = ((px shr 16) and 0xFF) / 255f
-                val g = ((px shr 8) and 0xFF) / 255f
-                val b = (px and 0xFF) / 255f
+        val roll = if (d.pure) 0 else ToneFx.roll().coerceIn(0, 2)
+        val skinA = if (d.pure) 0f else ToneFx.skinAmount()
+        // 32-row bands spread over the cores the Performance setting allows
+        val band = 32
+        Perf.parallelFor((h + band - 1) / band) { bi ->
+            val y0 = bi * band
+            val rows = minOf(band, h - y0)
+            val buf = IntArray(w * rows)
+            val rgb = FloatArray(3)
+            val tmp = FloatArray(3)
+            src.getPixels(buf, 0, w, 0, y0, w, rows)
+            for (i in buf.indices) {
+                val px = buf[i]
+                var r = ((px shr 16) and 0xFF) / 255f
+                var g = ((px shr 8) and 0xFF) / 255f
+                var b = (px and 0xFF) / 255f
+                if (roll > 0) { ToneFx.rollOffCpu(r, g, b, roll, tmp); r = tmp[0].coerceIn(0f, 1f); g = tmp[1].coerceIn(0f, 1f); b = tmp[2].coerceIn(0f, 1f) }
                 sample(d.floats, d.n, r, g, b, rgb)
-                val nr = r + (rgb[0] - r) * amount
-                val ng = g + (rgb[1] - g) * amount
-                val nb = b + (rgb[2] - b) * amount
-                row[x] = (px and 0xFF000000.toInt()) or (q(nr) shl 16) or (q(ng) shl 8) or q(nb)
+                var nr = r + (rgb[0] - r) * amount
+                var ng = g + (rgb[1] - g) * amount
+                var nb = b + (rgb[2] - b) * amount
+                if (skinA > 0f) { ToneFx.skinLockCpu(r, g, b, nr, ng, nb, skinA, tmp); nr = tmp[0]; ng = tmp[1]; nb = tmp[2] }
+                buf[i] = (px and 0xFF000000.toInt()) or (q(nr) shl 16) or (q(ng) shl 8) or q(nb)
             }
-            out.setPixels(row, 0, w, 0, y, w, 1)
+            out.setPixels(buf, 0, w, 0, y0, w, rows)
         }
         return out
     }

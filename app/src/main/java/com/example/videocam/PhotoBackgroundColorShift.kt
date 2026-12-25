@@ -27,31 +27,37 @@ object PhotoBackgroundColorShift {
         source: Bitmap,
         hueShiftDegrees: Int,
         saturationPercent: Int,
-        temperature: Int
+        temperature: Int,
+        pre: CutoutCache.Cutout? = null
     ): Bitmap? {
         if (source.width < 2 || source.height < 2) return null
 
         val maxSide = 1024
         val scale = min(1f, maxSide.toFloat() / max(source.width, source.height))
-        val segW = max(1, (source.width * scale).roundToInt())
-        val segH = max(1, (source.height * scale).roundToInt())
-        val segBitmap = if (segW == source.width && segH == source.height) {
+        val segW = pre?.w ?: max(1, (source.width * scale).roundToInt())
+        val segH = pre?.h ?: max(1, (source.height * scale).roundToInt())
+        val segBitmap = if (pre != null || (segW == source.width && segH == source.height)) {
             source
         } else {
             Bitmap.createScaledBitmap(source, segW, segH, true)
         }
 
         try {
-            val result = Tasks.await(
-                segmenter.process(InputImage.fromBitmap(segBitmap, 0)),
-                60,
-                TimeUnit.SECONDS
-            )
-            val maskBuffer = result.foregroundConfidenceMask ?: return null
-            val maskView = maskBuffer.duplicate()
-            val mask = FloatArray(segW * segH)
-            if (maskView.remaining() < mask.size) return null
-            maskView.get(mask)
+            val mask: FloatArray
+            if (pre != null) {
+                mask = pre.mask
+            } else {
+                val result = Tasks.await(
+                    segmenter.process(InputImage.fromBitmap(segBitmap, 0)),
+                    60,
+                    TimeUnit.SECONDS
+                )
+                val maskBuffer = result.foregroundConfidenceMask ?: return null
+                val maskView = maskBuffer.duplicate()
+                mask = FloatArray(segW * segH)
+                if (maskView.remaining() < mask.size) return null
+                maskView.get(mask)
+            }
 
             // Run the full-resolution background grade in a fragment shader. The
             // original CPU pixel path below remains the fallback for unsupported GPUs.
@@ -59,7 +65,8 @@ object PhotoBackgroundColorShift {
                 val gpu = runCatching {
                     PhotoGpuProcessor.shiftBackground(
                         source, mask, segW, segH,
-                        hueShiftDegrees, saturationPercent, temperature
+                        hueShiftDegrees, saturationPercent, temperature,
+                        pre?.refined == true
                     )
                 }.getOrNull()
                 if (gpu != null) return gpu

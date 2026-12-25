@@ -32,9 +32,21 @@ class PreviewGrade {
     /** Focus peaking: 0 off, 1 low, 2 medium, 3 high sensitivity. */
     @Volatile var peak: Int = 0
     @Volatile var falseColor: Boolean = false
+    @Volatile var zebra: Float = 0f
 
     /** When true the preview shows the untouched camera picture (laptop monitoring grabs this view). */
     @Volatile var clean: Boolean = false
+
+    /** Extra output for the Wi-Fi video encoder, drawn by the GPU with the same shader as the screen. */
+    @Volatile var mirror: android.view.Surface? = null
+    @Volatile var mirrorW = 0
+    @Volatile var mirrorH = 0
+    @Volatile var mirrorGate: () -> Boolean = { false }
+    @Volatile var srcW = 0
+    @Volatile var srcH = 0
+
+    /** Preview frame cap (0 = every camera frame). 30 keeps a 60 fps camera feed from doubling preview GPU work and heat. */
+    @Volatile var maxFps: Int = 30
 
     /** Video keeps 80% of red chroma after the look (as the recorder shader does); photos use 1. */
     @Volatile var redChroma: Float = 1f
@@ -48,6 +60,9 @@ class PreviewGrade {
     /** Share of the picture at (or very near) white, measured on the camera frame; -1 = not measured. */
     @Volatile var clipFraction: Float = -1f
 
+    /** Average brightness (0..1, display-referred) of the camera frame; -1 = not measured. Used by gentle auto exposure. */
+    @Volatile var meanLuma: Float = -1f
+
     /** Saturation multiplier for the preview (video saturation setting). */
     @Volatile var saturation: Float = 1f
 
@@ -56,6 +71,19 @@ class PreviewGrade {
 
     /** Portrait video + peaking: show which parts stay sharp (inside the mask) instead of plain edges. */
     @Volatile var portraitPeak: Boolean = false
+
+    /** Vintage film look: grain strength and running-film artifacts (0 = off). Set with the selected look. */
+    @Volatile var filmGrain: Float = 0f
+    @Volatile var filmArt: Float = 0f
+
+    /** PREVIEW button on: the preview shows exactly what is recorded / saved (the controller also keeps segmentation running). */
+    @Volatile var exact: Boolean = false
+
+    /** Portrait cut-out in the preview: blur strength 0..1 (0 = off), blur size 0..1, edge-matte mask style, background tone (sat, gain, contrast, lift). */
+    @Volatile var pStrength: Float = 0f
+    @Volatile var pBlur: Float = 0f
+    @Volatile var pMatte: Boolean = false
+    @Volatile var bgTone: FloatArray = floatArrayOf(1f, 1f, 1f, 0f)
 
     fun publishMask(m: ByteArray, w: Int, h: Int) {
         mask = m
@@ -102,6 +130,9 @@ class PreviewRenderer(
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var texId = 0
+    private var mirrorConfig: EGLConfig? = null
+    private var mirrorEgl: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var mirrorFor: Surface? = null
     private var lutTex = 0
     private var uploadedLutVersion = -1
     private var lutN = 33
@@ -123,7 +154,34 @@ class PreviewRenderer(
     private var uMask = 0
     private var uPortraitPeak = 0
     private var uSat = 0
+    private var uEvGain = 0
+    private var uFilm = 0
+    private var uRollLoc = 0
+    private var uSkinLoc = 0
+    private var uPurkLoc = 0
+    private var uPStrengthLoc = 0
+    private var uPMatteLoc = 0
+    private var uPRadLoc = 0
+    private var uBgTLoc = 0
     private var maskTex = 0
+    private var blurFbo = 0
+    private var blurTex = 0
+    private var blurW = 2
+    private var blurH = 2
+    private var blurProgram = 0
+    private var bP = 0
+    private var bTexel = 0
+    private var bRad = 0
+    private var bTaps = 0
+    private var uBlurLoc = 0
+    private lateinit var blurVerts: FloatBuffer
+    private var grabFbo = 0
+    private var grabTex = 0
+    private var grabW = 0
+    private var grabH = 0
+    private var lastGrabMs = 0L
+    private var lastDrawTs = 0L
+    private var grabBuf: ByteBuffer? = null
     private var uploadedMaskVersion = -1
     private var maskUploadBuf: ByteBuffer? = null
     private var statsFbo = 0
@@ -174,12 +232,14 @@ class PreviewRenderer(
         val attrs = intArrayOf(
             EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
             EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            0x3142, 1, // EGL_RECORDABLE_ANDROID: lets the same context feed a video encoder
             EGL14.EGL_NONE
         )
         val configs = arrayOfNulls<EGLConfig>(1)
         val n = IntArray(1)
         EGL14.eglChooseConfig(display, attrs, 0, configs, 0, 1, n, 0)
         val eglCfg = configs[0] ?: throw IllegalStateException("No EGL config")
+        mirrorConfig = eglCfg
         context = EGL14.eglCreateContext(
             display, eglCfg, EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
         )
@@ -220,15 +280,18 @@ class PreviewRenderer(
         one.put(byteArrayOf(0, 0, 0, -1)).position(0)
         GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, 1, 1, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, one)
 
-        val vs = "uniform mat4 uTex;attribute vec4 aPos;attribute vec2 aTc;varying vec2 vTc;varying vec2 vUp;" +
-            "void main(){gl_Position=aPos;vUp=aTc;vTc=(uTex*vec4(aTc,0.0,1.0)).xy;}"
+        val vs = "uniform mat4 uTex;attribute vec4 aPos;attribute vec2 aTc;varying vec2 vTc;varying vec2 vUp;varying vec2 vCtr;" +
+            "void main(){gl_Position=aPos;vUp=aTc;vTc=(uTex*vec4(aTc,0.0,1.0)).xy;vCtr=(uTex*vec4(0.5,0.5,0.0,1.0)).xy;}"
         val fs = "#extension GL_OES_EGL_image_external : require\n" +
-            "precision highp float;varying vec2 vTc;varying vec2 vUp;" +
+            "precision highp float;varying vec2 vTc;varying vec2 vUp;varying vec2 vCtr;" +
             "uniform samplerExternalOES sTex;uniform sampler2D uLut;" +
             "uniform vec4 uR;uniform vec4 uG;uniform vec4 uB;uniform vec4 uA;uniform vec4 uOffset;" +
             "uniform float uLutOn;uniform float uLutN;uniform float uLutStrength;" +
-            "uniform float uPeak;uniform float uFalse;uniform vec2 uTexel;uniform float uRedChroma;" +
-            "uniform sampler2D uMask;uniform float uPortraitPeak;uniform float uSat;" +
+            "uniform float uPeak;uniform float uFalse;uniform float uZebra;uniform vec2 uTexel;uniform float uRedChroma;" +
+            "uniform sampler2D uMask;uniform float uPortraitPeak;uniform float uSat;uniform float uEvGain;uniform vec4 uFilm;" +
+            "uniform float uPStrength;uniform float uPMatte;uniform float uPRad;uniform vec4 uBgT;" +
+            FilmFx.GLSL +
+            ToneFx.GLSL +
             "float luma(vec3 c){return dot(c,vec3(0.2126,0.7152,0.0722));}" +
             "vec3 lutSample(vec3 c){" +
             "float n=uLutN;float bz=c.b*(n-1.0);float b0=floor(bz);float b1=min(b0+1.0,n-1.0);float fb=bz-b0;" +
@@ -236,6 +299,8 @@ class PreviewRenderer(
             "vec3 a=texture2D(uLut,vec2((b0*n+rx)/(n*n),y)).rgb;" +
             "vec3 b=texture2D(uLut,vec2((b1*n+rx)/(n*n),y)).rgb;" +
             "return mix(a,b,fb);}" +
+            "vec3 bgTone(vec3 b){if(uBgT.x<0.999||uBgT.y<0.999){float l=dot(b,vec3(0.2126,0.7152,0.0722));b=mix(vec3(l),b,uBgT.x);b*=uBgT.y;b=(b-0.5)*uBgT.z+0.5;b=b*(1.0-uBgT.w)+uBgT.w;}return b;}" +
+            "uniform sampler2D uBlur;"+
             "vec3 falseColor(float y){float p=y*100.0;" +
             "if(p<2.0)return vec3(0.482,0.122,0.635);" +
             "if(p<8.0)return vec3(0.082,0.396,0.753);" +
@@ -246,14 +311,22 @@ class PreviewRenderer(
             "return vec3(y);}" +
             "void main(){" +
             "vec4 c=texture2D(sTex,vTc);" +
+            "if(uPStrength>0.01){float mk0=texture2D(uMask,vec2(vUp.x,1.0-vUp.y)).r;" +
+            "float fg0=uPMatte>0.5?clamp((mk0-0.05)/0.90,0.0,1.0):smoothstep(0.36,0.64,mk0);" +
+            "if(fg0<0.99){c.rgb=mix(c.rgb,mix(bgTone(texture2D(uBlur,vTc).rgb),c.rgb,fg0),uPStrength);}}" +
             "vec4 g=vec4(dot(uR,c),dot(uG,c),dot(uB,c),dot(uA,c))+uOffset;" +
-            "vec3 rgb=clamp(g.rgb,0.0,1.0);" +
-            "if(uLutOn>0.5){rgb=mix(rgb,lutSample(rgb),uLutStrength);}" +
+            "vec3 rgb=max(g.rgb*uEvGain,vec3(0.0));" +
+            "if(uRoll>0.5){rgb=rollOff(rgb);}rgb=hlc(rgb);" +
+            "rgb=clamp(rgb,0.0,1.0);" +
+            "if(uLutOn>0.5){vec3 lc=rgb;rgb=mix(rgb,lutSample(rgb),uLutStrength);if(uSkin>0.001){rgb=skinLock(lc,rgb,1.0);}}" +
             "if(abs(uSat-1.0)>0.001){float sl=luma(rgb);rgb=mix(vec3(sl),rgb,uSat);}" +
             "float rl=dot(rgb,vec3(0.2126,0.7152,0.0722));rgb.r=rl+(rgb.r-rl)*uRedChroma;" +
+            "if(uPurk>0.5){rgb=purkinje(clamp(rgb,0.0,1.0));}" +
             "rgb=clamp(rgb,0.0,1.0);" +
+            "rgb=filmFx(rgb,gl_FragCoord.xy,vUp);" +
             "vec3 outc=rgb;" +
             "if(uFalse>0.5){outc=falseColor(luma(rgb));}" +
+            "if(uZebra>0.0&&luma(rgb)>=uZebra&&mod(gl_FragCoord.x+gl_FragCoord.y,14.0)<7.0){outc=vec3(0.0);}" +
             "else if(uPeak>0.0){" +
             "float l00=luma(texture2D(sTex,vTc+vec2(-uTexel.x,-uTexel.y)).rgb);" +
             "float l01=luma(texture2D(sTex,vTc+vec2(0.0,-uTexel.y)).rgb);" +
@@ -292,6 +365,16 @@ class PreviewRenderer(
         uMask = GLES20.glGetUniformLocation(program, "uMask")
         uPortraitPeak = GLES20.glGetUniformLocation(program, "uPortraitPeak")
         uSat = GLES20.glGetUniformLocation(program, "uSat")
+        uEvGain = GLES20.glGetUniformLocation(program, "uEvGain")
+        uFilm = GLES20.glGetUniformLocation(program, "uFilm")
+        uRollLoc = GLES20.glGetUniformLocation(program, "uRoll")
+        uSkinLoc = GLES20.glGetUniformLocation(program, "uSkin")
+        uPurkLoc = GLES20.glGetUniformLocation(program, "uPurk")
+        uPStrengthLoc = GLES20.glGetUniformLocation(program, "uPStrength")
+        uPMatteLoc = GLES20.glGetUniformLocation(program, "uPMatte")
+        uPRadLoc = GLES20.glGetUniformLocation(program, "uPRad")
+        uBlurLoc = GLES20.glGetUniformLocation(program, "uBlur")
+        uBgTLoc = GLES20.glGetUniformLocation(program, "uBgT")
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aTc = GLES20.glGetAttribLocation(program, "aTc")
 
@@ -334,6 +417,27 @@ class PreviewRenderer(
             statsOk = false
         }
 
+        // Half-resolution blurred copy for the portrait background (computed once per frame instead of 12 taps per pixel).
+        try {
+            val div = if (bufH >= 1600) 4 else 2
+            blurW = maxOf(2, (bufW / div) / 2 * 2)
+            blurH = maxOf(2, (bufH / div) / 2 * 2)
+            val tg = GlUtil.createTarget(blurW, blurH)
+            if (tg != null) {
+                blurFbo = tg[0]; blurTex = tg[1]
+                blurProgram = link(compile(GLES20.GL_VERTEX_SHADER, GlUtil.BLUR_VS), compile(GLES20.GL_FRAGMENT_SHADER, GlUtil.BLUR_FS))
+                bP = GLES20.glGetAttribLocation(blurProgram, "aP")
+                bTexel = GLES20.glGetUniformLocation(blurProgram, "uTexel")
+                bRad = GLES20.glGetUniformLocation(blurProgram, "uRad")
+                bTaps = GLES20.glGetUniformLocation(blurProgram, "uTaps")
+                val bq = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
+                blurVerts = ByteBuffer.allocateDirect(bq.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+                blurVerts.put(bq).position(0)
+            }
+        } catch (_: Throwable) {
+            blurFbo = 0
+        }
+
         val t = SurfaceTexture(texId)
         t.setDefaultBufferSize(bufW, bufH)
         st = t
@@ -365,20 +469,31 @@ class PreviewRenderer(
     private fun uploadLut(d: CineLut.Data?) {
         if (d == null) return
         val w = d.n * d.n
-        val buf = ByteBuffer.allocateDirect(d.strip.size).order(ByteOrder.nativeOrder())
-        buf.put(d.strip).position(0)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTex)
-        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
-        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, d.n, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+        GlUtil.uploadLutTexture(d)
         lutN = d.n
     }
 
     private fun draw() {
+        val t0 = System.nanoTime()
+        try {
+            drawImpl()
+        } finally {
+            SysStats.gpuNs.addAndGet(System.nanoTime() - t0)
+        }
+    }
+
+    private fun drawImpl() {
         val t = st ?: return
         try {
             EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)
             t.updateTexImage()
+            // Preview is capped (default 30 fps): a 60 fps camera feed otherwise doubles the preview GPU work and heat.
+            val ts = t.timestamp
+            val cap = grade.maxFps
+            if (cap > 0 && lastDrawTs != 0L && ts - lastDrawTs in 0 until (800_000_000L / cap)) return
+            lastDrawTs = ts
             t.getTransformMatrix(tm)
             val version = grade.lutVersion
             val lut = grade.lut
@@ -408,6 +523,8 @@ class PreviewRenderer(
                     GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
                 }
             }
+            val pOn0 = !clean && grade.exact && maskBytes != null && grade.pStrength > 0.01f
+            if (pOn0 && blurFbo != 0) blurPass()
             // The TextureView resizes its surface when the preview is laid out, so draw into the surface's
             // current size (not the size it had at creation) or the picture ends up in one corner.
             val sw = IntArray(1)
@@ -423,6 +540,7 @@ class PreviewRenderer(
                 }
             }
             GLES20.glViewport(0, 0, if (sw[0] > 0) sw[0] else outW, if (sh[0] > 0) sh[0] else outH)
+            grade.srcW = outW; grade.srcH = outH
             GLES20.glUseProgram(program)
             val m = grade.matrix
             if (!clean && m.size >= 20) {
@@ -439,7 +557,13 @@ class PreviewRenderer(
                 GLES20.glUniform4f(uOffset, 0f, 0f, 0f, 0f)
             }
             GLES20.glUniform1f(uRedChroma, if (clean) 1f else grade.redChroma)
+            GLES20.glUniform4f(uFilm, if (clean) 0f else grade.filmGrain, (System.nanoTime() / 1_000_000L % 3_600_000L) / 1000f,
+                if (clean) 0f else grade.filmArt, maxOf(1f, 1.7f * outH / 1080f))
+            GLES20.glUniform1f(uRollLoc, if (clean || grade.lut?.pure == true) 0f else ToneFx.roll().toFloat())
+            GLES20.glUniform1f(uSkinLoc, if (clean || grade.lut?.pure == true) 0f else ToneFx.skinAmount())
+            GLES20.glUniform1f(uPurkLoc, if (clean) 0f else ToneFx.purk().toFloat())
             GLES20.glUniform1f(uSat, if (clean) 1f else grade.saturation)
+            GLES20.glUniform1f(uEvGain, if (clean) 1f else Perf.evGain * Perf.gentleGain)
             GLES20.glUniform1f(uLutOn, if (!clean && lut != null) 1f else 0f)
             GLES20.glUniform1f(uLutN, lutN.toFloat())
             GLES20.glUniform1f(uLutStrength, grade.lutStrength.coerceIn(0f, 1f))
@@ -451,11 +575,19 @@ class PreviewRenderer(
             }
             GLES20.glUniform1f(uPeak, if (clean) 0f else th)
             GLES20.glUniform1f(uFalse, if (!clean && grade.falseColor) 1f else 0f)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uHlc"), ToneFx.hlc)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uZebra"), if (!clean) grade.zebra else 0f)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTex)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glUniform1i(uMask, 2)
             GLES20.glUniform1f(uPortraitPeak, if (!clean && grade.portraitPeak && maskBytes != null) 1f else 0f)
+            val pOn = !clean && grade.exact && maskBytes != null && grade.pStrength > 0.01f
+            GLES20.glUniform1f(uPStrengthLoc, if (pOn) grade.pStrength.coerceIn(0f, 1f) else 0f)
+            GLES20.glUniform1f(uPMatteLoc, if (grade.pMatte) 1f else 0f)
+            GLES20.glUniform1f(uPRadLoc, (1f + 12f * grade.pBlur.coerceIn(0f, 1f)) * (bufH / 1080f))
+            val bt = grade.bgTone
+            GLES20.glUniform4f(uBgTLoc, bt[0], bt[1], bt[2], bt[3])
             GLES20.glUniform2f(uTexel, 1f / bufW.coerceAtLeast(1), 1f / bufH.coerceAtLeast(1))
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
@@ -463,6 +595,10 @@ class PreviewRenderer(
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTex)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glUniform1i(uLut, 1)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE3)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (blurFbo != 0) blurTex else 0)
+            GLES20.glUniform1i(uBlurLoc, 3)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glUniformMatrix4fv(uTex, 1, false, tm, 0)
             verts.position(0)
             GLES20.glEnableVertexAttribArray(aPos)
@@ -471,13 +607,101 @@ class PreviewRenderer(
             GLES20.glEnableVertexAttribArray(aTc)
             GLES20.glVertexAttribPointer(aTc, 2, GLES20.GL_FLOAT, false, 16, verts)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            drawMirror(ts)
+            grabPass(if (sw[0] > 0) sw[0] else outW, if (sh[0] > 0) sh[0] else outH)
             if (statsOk && grade.wantClipStats) {
                 if (++frameCount % 8 == 0) clipStats()
-            } else if (grade.clipFraction >= 0f) {
+            } else if (grade.clipFraction >= 0f || grade.meanLuma >= 0f) {
                 grade.clipFraction = -1f
+                grade.meanLuma = -1f
             }
             EGL14.eglSwapBuffers(display, eglSurface)
         } catch (_: Throwable) {
+        }
+    }
+
+    private fun dropMirror() {
+        if (mirrorEgl != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, mirrorEgl)
+        mirrorEgl = EGL14.EGL_NO_SURFACE
+        mirrorFor = null
+    }
+
+    /** Draws the same picture into the encoder; program, uniforms and vertices are still bound. */
+    private fun drawMirror(ts: Long) {
+        val target = grade.mirror
+        if (target !== mirrorFor) {
+            dropMirror()
+            val cfg = mirrorConfig
+            if (target != null && target.isValid && cfg != null) {
+                mirrorEgl = EGL14.eglCreateWindowSurface(display, cfg, target, intArrayOf(EGL14.EGL_NONE), 0)
+                if (mirrorEgl != EGL14.EGL_NO_SURFACE) mirrorFor = target
+            }
+        }
+        if (mirrorEgl == EGL14.EGL_NO_SURFACE || !grade.mirrorGate()) return
+        val vp = IntArray(4)
+        GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, vp, 0)
+        if (EGL14.eglMakeCurrent(display, mirrorEgl, mirrorEgl, context)) {
+            GLES20.glViewport(0, 0, grade.mirrorW, grade.mirrorH)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            android.opengl.EGLExt.eglPresentationTimeANDROID(display, mirrorEgl, ts)
+            EGL14.eglSwapBuffers(display, mirrorEgl)
+        }
+        EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)
+        GLES20.glViewport(vp[0], vp[1], vp[2], vp[3])
+    }
+
+    /** Half-resolution blurred camera frame for the portrait background (same pre-pass the recorder uses). */
+    private fun blurPass() {
+        try {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurFbo)
+            GLES20.glViewport(0, 0, blurW, blurH)
+            GLES20.glUseProgram(blurProgram)
+            GLES20.glUniform2f(bTexel, 1f / bufW.coerceAtLeast(1), 1f / bufH.coerceAtLeast(1))
+            val amt = grade.pBlur.coerceIn(0f, 1f)
+            GLES20.glUniform1f(bRad, (1f + 12f * amt) * (bufH / 1080f))
+            GLES20.glUniform1f(bTaps, if (amt <= 0.25f) 6f else if (amt <= 0.5f) 8f else 12f)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
+            blurVerts.position(0)
+            GLES20.glEnableVertexAttribArray(bP)
+            GLES20.glVertexAttribPointer(bP, 2, GLES20.GL_FLOAT, false, 8, blurVerts)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        } finally {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glUseProgram(program)
+        }
+    }
+
+    /** Shared small readback for eye tracker / histogram / peaking / false colour / smart focus (see [PreviewGrab]). */
+    private fun grabPass(vw: Int, vh: Int) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!PreviewGrab.wanted(now)) return
+        val w = PreviewGrab.wantW.coerceIn(32, PreviewGrab.MAX_W)
+        val h = (w.toLong() * outH / outW.coerceAtLeast(1)).toInt().coerceAtLeast(2)
+        if (now - lastGrabMs < (if (w * h > 300_000) 100L else 60L)) return
+        lastGrabMs = now
+        try {
+            if (grabFbo == 0 || w != grabW || h != grabH) {
+                if (grabFbo != 0) {
+                    GLES20.glDeleteFramebuffers(1, intArrayOf(grabFbo), 0)
+                    GLES20.glDeleteTextures(1, intArrayOf(grabTex), 0)
+                    grabFbo = 0
+                }
+                val tg = GlUtil.createTarget(w, h, false) ?: return
+                grabFbo = tg[0]; grabTex = tg[1]; grabW = w; grabH = h
+                grabBuf = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
+            }
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, grabFbo)
+            GLES20.glViewport(0, 0, w, h)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4) // same program + uniforms as the picture on screen
+            val buf = grabBuf ?: return
+            buf.clear()
+            GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+            PreviewGrab.publish(buf, w, h)
+        } catch (_: Throwable) {
+        } finally {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glViewport(0, 0, vw, vh)
         }
     }
 
@@ -496,13 +720,16 @@ class PreviewRenderer(
             statsBuf.clear()
             GLES20.glReadPixels(0, 0, 64, 36, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, statsBuf)
             var clipped = 0
+            var lumaSum = 0
             for (i in 0 until 64 * 36) {
                 val r = statsBuf.get(i * 4).toInt() and 0xFF
                 val g = statsBuf.get(i * 4 + 1).toInt() and 0xFF
                 val b = statsBuf.get(i * 4 + 2).toInt() and 0xFF
                 if (maxOf(r, maxOf(g, b)) >= 250) clipped++
+                lumaSum += (r * 54 + g * 183 + b * 19) shr 8
             }
             grade.clipFraction = clipped / (64f * 36f)
+            grade.meanLuma = lumaSum / (64f * 36f * 255f)
         } catch (_: Throwable) {
         } finally {
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
@@ -515,6 +742,7 @@ class PreviewRenderer(
         val latch = CountDownLatch(1)
         handler.post {
             try {
+                dropMirror()
                 st?.setOnFrameAvailableListener(null)
                 input?.release()
                 st?.release()

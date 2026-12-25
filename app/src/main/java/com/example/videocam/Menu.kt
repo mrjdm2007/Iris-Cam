@@ -1,0 +1,160 @@
+package com.example.videocam
+
+import android.app.Activity
+import android.app.Dialog
+import android.graphics.drawable.ColorDrawable
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Switch
+import android.widget.TextView
+
+/**
+ * The Image, Tools and Settings menus: titled groups of plain rows, name on the left, current value or a
+ * switch on the right. Rows come in as "Name: value" pairs with the action to run.
+ */
+object Menu {
+    /** Told when a menu opens (with its title) and closes (null). */
+    var onVisible: (String?) -> Unit = {}
+
+    /** [prefixes] pick the rows of a group by how their label starts; anything left over goes under "More". */
+    class Section(val title: String, val prefixes: List<String>)
+
+    fun show(
+        a: Activity,
+        title: String,
+        sections: List<Section>,
+        fullScreen: Boolean,
+        searchable: Boolean,
+        closesMenu: (String) -> Boolean,
+        items: () -> List<Pair<String, () -> Unit>>
+    ) {
+        fun dp(v: Int) = Ui.dp(a, v)
+        val dlg = Dialog(a, android.R.style.Theme_Material_NoActionBar)
+        val landscape = a.resources.displayMetrics.widthPixels > a.resources.displayMetrics.heightPixels
+        val list = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), 0, dp(16), dp(24)) }
+        val scroll = ScrollView(a).apply { isVerticalScrollBarEnabled = false; addView(list) }
+        var query = ""
+
+        fun row(label: String, action: () -> Unit, render: () -> Unit): View {
+            val name = label.substringBefore(": ").removeSuffix("…")
+            val value = if (label.contains(": ")) label.substringAfter(": ").removeSuffix("…") else ""
+            val line = LinearLayout(a).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(52)
+                setPadding(dp(16), dp(8), dp(14), dp(8))
+                background = Ui.surface(a, 0, 0f)
+                isClickable = true
+            }
+            line.addView(Ui.text(a, name, 15f, Ui.TEXT, lineSpacing = 1.15f), LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+            fun run() {
+                if (closesMenu(label)) dlg.dismiss()
+                action()
+                if (dlg.isShowing) list.post { render() }
+            }
+            // these open a list of choices, so "Off" is shown as a value rather than a switch
+            val isList = listOf("Shutter angle", "Zebra", "Focus peaking", "Noise reduction", "Highlight roll-off", "Purkinje",
+                "Skin-tone", "Super steady", "Shadow lift", "Smart focus", "Portrait photo mode", "Colours").any { name.startsWith(it) } &&
+                !name.startsWith("Super steady direction")
+            if (!isList && (value == "On" || value == "Off")) {
+                line.addView(Switch(a).apply {
+                    isChecked = value == "On"
+                    isClickable = false // the whole row is the switch
+                })
+            } else {
+                line.addView(Ui.text(a, if (value.isEmpty()) "›" else value, if (value.isEmpty()) 20f else 13f, Ui.MUTED).apply {
+                    gravity = Gravity.END
+                    setPadding(dp(12), 0, dp(2), 0)
+                    maxWidth = dp(170)
+                })
+            }
+            line.setOnClickListener { run() }
+            return line
+        }
+
+        fun render() {
+            val y = scroll.scrollY
+            list.removeAllViews()
+            val left = items().filter { query.isBlank() || it.first.contains(query.trim(), ignoreCase = true) }.toMutableList()
+            val groups = sections.map { s ->
+                val mine = s.prefixes.mapNotNull { p -> left.firstOrNull { it.first.startsWith(p) }?.also { left.remove(it) } }
+                s.title to mine
+            } + ("More" to left)
+            for ((heading, rows) in groups) {
+                if (rows.isEmpty()) continue
+                list.addView(Ui.text(a, heading, 12f, Ui.ACCENT, bold = true).apply { setPadding(dp(16), dp(18), 0, dp(8)) })
+                val card = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; background = Ui.rounded(a, Ui.CARD, 18f); clipToOutline = true }
+                rows.forEachIndexed { i, r ->
+                    if (i > 0) card.addView(View(a).apply { setBackgroundColor(Ui.STROKE) },
+                        LinearLayout.LayoutParams(Ui.MATCH, 1).apply { leftMargin = dp(16) })
+                    card.addView(row(r.first, r.second) { render() })
+                }
+                list.addView(card)
+            }
+            if (groups.all { it.second.isEmpty() }) list.addView(Ui.text(a, "Nothing matches “${query.trim()}”", 14f, Ui.MUTED).apply { setPadding(dp(16), dp(24), 0, 0) })
+            scroll.post { scroll.scrollTo(0, y) }
+        }
+
+        val page = LinearLayout(a).apply {
+            orientation = LinearLayout.VERTICAL
+            background = if (fullScreen) ColorDrawable(Ui.BG) else Ui.rounded(a, Ui.BG, 24f, Ui.STROKE)
+            fitsSystemWindows = fullScreen
+        }
+        val nested = Ui.openPanels > 0
+        val head = LinearLayout(a).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(24), dp(14), dp(12), dp(4)) }
+        head.addView(Ui.text(a, title, 22f, Ui.TEXT, bold = true), LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+        head.addView(Ui.text(a, "✕", 18f, Ui.MUTED).apply {
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            contentDescription = "Close"
+            setOnClickListener { dlg.dismiss() }
+        })
+        page.addView(head)
+        if (searchable) page.addView(EditText(a).apply {
+            hint = "Search settings"
+            textSize = 15f
+            setTextColor(Ui.TEXT)
+            setHintTextColor(Ui.MUTED)
+            setSingleLine()
+            imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            background = Ui.rounded(a, Ui.TILE, 24f)
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) { query = s?.toString() ?: ""; render() }
+            })
+        }, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { setMargins(dp(16), dp(8), dp(16), 0) })
+        page.addView(scroll, LinearLayout.LayoutParams(Ui.MATCH, 0, 1f))
+        if (nested) page.addView(Ui.backButton(a, dlg), LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
+
+        dlg.setContentView(page)
+        dlg.window?.apply {
+            setBackgroundDrawable(ColorDrawable(if (fullScreen) Ui.BG else 0))
+            if (!fullScreen) {
+                // a side sheet in landscape, a bottom sheet in portrait, so the picture stays visible
+                val m = a.resources.displayMetrics
+                if (landscape) { setLayout(minOf(dp(380), m.widthPixels / 2), ViewGroup.LayoutParams.MATCH_PARENT); setGravity(Gravity.END) }
+                else { setLayout(ViewGroup.LayoutParams.MATCH_PARENT, (m.heightPixels * 0.7f).toInt()); setGravity(Gravity.BOTTOM) }
+                setDimAmount(0.35f)
+                addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            }
+        }
+        dlg.setCanceledOnTouchOutside(true)
+        dlg.window?.setWindowAnimations(if (fullScreen) R.style.SheetPage else if (landscape) R.style.SheetSide else R.style.SheetBottom)
+        dlg.setOnDismissListener { onVisible(null) }
+        dlg.show()
+        onVisible(title)
+        Ui.track(dlg)
+        render()
+        // a choice list opened from a row changes a value: redraw when this menu is in front again
+        dlg.window?.decorView?.viewTreeObserver?.addOnWindowFocusChangeListener(
+            ViewTreeObserver.OnWindowFocusChangeListener { focused -> if (focused) render() })
+    }
+}

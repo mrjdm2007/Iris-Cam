@@ -103,6 +103,141 @@ object ColorTrim {
  */
 object RawDeveloper {
 
+
+    /**
+     * Monochrome straight from the raw sensor values: no white balance, no colour matrix and no demosaicing.
+     * Every output pixel is the average of the 2x2 group of photosites around it (one red, one blue, two green), so the
+     * picture is the sensor's own brightness response instead of a colour image turned grey afterwards. Black level and
+     * the lens shading map are corrected; then a gentle filmic tone curve is applied.
+     */
+    fun developMono(image: Image, chars: CameraCharacteristics, result: TotalCaptureResult): Bitmap {
+        val w = image.width
+        val h = image.height
+        val plane = image.planes[0]
+        val sb = plane.buffer.order(ByteOrder.nativeOrder()).asShortBuffer()
+        val rowShorts = plane.rowStride / 2
+        val whiteLevel = (chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: 1023).toFloat()
+        val bp = chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
+        val black = FloatArray(4) { p -> (bp?.getOffsetForIndex(p and 1, p shr 1) ?: 0).toFloat() }
+        val gv = result.get(CaptureResult.COLOR_CORRECTION_GAINS)
+        val gr = gv?.red ?: 1f
+        val ge = gv?.greenEven ?: 1f
+        val go = gv?.greenOdd ?: 1f
+        val gb = gv?.blue ?: 1f
+        // what a neutral white produces on the raw photosites, so white still maps to white
+        val whiteResp = (1f / gr + 1f / ge + 1f / go + 1f / gb) / 4f
+        val norm = 1f / whiteResp
+
+        val cfa = chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: 0
+        val ch = when (cfa) {
+            1 -> intArrayOf(1, 0, 2, 1)
+            2 -> intArrayOf(1, 2, 0, 1)
+            3 -> intArrayOf(2, 1, 1, 0)
+            else -> intArrayOf(0, 1, 1, 2)
+        }
+        val shCh = IntArray(4) { p ->
+            val x = p and 1
+            val y = p shr 1
+            when (ch[p]) {
+                0 -> 0
+                2 -> 3
+                else -> if (ch[y * 2 + (1 - x)] == 0) 1 else 2
+            }
+        }
+        val lsm = result.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP)
+        var cols = 0
+        var rows = 0
+        var grid: FloatArray? = null
+        if (lsm != null && lsm.columnCount > 1 && lsm.rowCount > 1) {
+            cols = lsm.columnCount
+            rows = lsm.rowCount
+            val g = FloatArray(4 * rows * cols)
+            for (c in 0 until 4) for (r in 0 until rows) for (k in 0 until cols) g[(c * rows + r) * cols + k] = lsm.getGainFactor(c, k, r)
+            grid = g
+        }
+        val gridA = grid
+        val colsA = cols
+        val rowsA = rows
+        // Copy the raw plane out of the camera's buffer first (sequentially, one row at a time). Reading it lazily from
+        // several threads while the Image could be released made some shots come out as horizontal lines.
+        val raw = ShortArray(w * h)
+        for (y in 0 until h) {
+            try {
+                sb.position(y * rowShorts)
+                sb.get(raw, y * w, w)
+            } catch (_: Exception) {
+                break
+            }
+        }
+        val lin = ShortArray(w * h)
+        Perf.parallelFor(h) { y ->
+            val py = y and 1
+            var r0 = 0
+            var r1 = 0
+            var rf = 0f
+            if (gridA != null) {
+                val fy = y.toFloat() / (h - 1) * (rowsA - 1)
+                r0 = fy.toInt().coerceAtMost(rowsA - 2)
+                r1 = r0 + 1
+                rf = fy - r0
+            }
+            val rowBase = y * rowShorts
+            for (x in 0 until w) {
+                val p = (py shl 1) or (x and 1)
+                var v = (raw[y * w + x].toInt() and 0xFFFF).toFloat()
+                val den = whiteLevel - black[p]
+                v = if (den > 0f) (v - black[p]) / den else 0f
+                if (v < 0f || v.isNaN()) v = 0f
+                if (gridA != null) {
+                    val sc = shCh[p]
+                    val fx = x.toFloat() / (w - 1) * (colsA - 1)
+                    val c0 = fx.toInt().coerceAtMost(colsA - 2)
+                    val cf = fx - c0
+                    val b0 = sc * rowsA
+                    val g00 = gridA[(b0 + r0) * colsA + c0]
+                    val g01 = gridA[(b0 + r0) * colsA + c0 + 1]
+                    val g10 = gridA[(b0 + r1) * colsA + c0]
+                    val g11 = gridA[(b0 + r1) * colsA + c0 + 1]
+                    val top = g00 + (g01 - g00) * cf
+                    val bot = g10 + (g11 - g10) * cf
+                    // shading gains are per colour channel; keep only the brightness part (their average) so no colour is introduced
+                    v *= (top + (bot - top) * rf)
+                }
+                lin[y * w + x] = (v * norm * 65535f).coerceIn(0f, 65535f).toInt().toShort()
+            }
+        }
+        val lut = FloatArray(4096) { i ->
+            val x = i / 4095f
+            var y = if (x <= 0.0031308f) 12.92f * x else 1.055f * x.pow(1f / 2.4f) - 0.055f
+            val ss = y * y * (3f - 2f * y)
+            y += 0.45f * (ss - y)
+            y.coerceIn(0f, 1f) * 255f
+        }
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val band = 32
+        val nBands = (h + band - 1) / band
+        Perf.parallelFor(nBands) { bi ->
+            val y0 = bi * band
+            val rowsN = minOf(band, h - y0)
+            val buf = IntArray(w * band)
+            for (by in 0 until rowsN) {
+                val y = y0 + by
+                val y1 = if (y < h - 1) y + 1 else y - 1
+                val rc = y * w
+                val rn = y1 * w
+                for (x in 0 until w) {
+                    val x1 = if (x < w - 1) x + 1 else x - 1
+                    val v = (((lin[rc + x].toInt() and 0xFFFF) + (lin[rc + x1].toInt() and 0xFFFF) +
+                        (lin[rn + x].toInt() and 0xFFFF) + (lin[rn + x1].toInt() and 0xFFFF)) * 0.25f) / 65535f
+                    val g = lut[(v.coerceIn(0f, 1f) * 4095f).toInt()].toInt()
+                    buf[by * w + x] = (0xFF shl 24) or (g shl 16) or (g shl 8) or g
+                }
+            }
+            synchronized(bmp) { bmp.setPixels(buf, 0, w, 0, y0, w, rowsN) }
+        }
+        return bmp
+    }
+
     fun develop(image: Image, chars: CameraCharacteristics, result: TotalCaptureResult, trim: Trim): Bitmap {
         val w = image.width
         val h = image.height
@@ -158,7 +293,7 @@ object RawDeveloper {
         val colsA = cols
         val rowsA = rows
         val lin = ShortArray(w * h)
-        java.util.stream.IntStream.range(0, h).parallel().forEach { y ->
+        Perf.parallelFor(h) { y ->
             val py = y and 1
             var r0 = 0
             var r1 = 0
@@ -225,7 +360,7 @@ object RawDeveloper {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val band = 32
         val nBands = (h + band - 1) / band
-        java.util.stream.IntStream.range(0, nBands).parallel().forEach { bi ->
+        Perf.parallelFor(nBands) { bi ->
             val y0 = bi * band
             val buf = IntArray(w * band)
             val rowsN = minOf(band, h - y0)

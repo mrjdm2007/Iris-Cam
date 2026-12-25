@@ -23,6 +23,7 @@ class DragFrame(ctx: Context, val key: String) : FrameLayout(ctx) {
     private var downY = 0f
 
     var onSelected: (() -> Unit)? = null
+    var onSized: (() -> Unit)? = null
     var panelSizePercent: Int = 50
         private set
     var isSelectedForResize: Boolean = false
@@ -30,6 +31,11 @@ class DragFrame(ctx: Context, val key: String) : FrameLayout(ctx) {
             field = value
             invalidate()
         }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (changedView === this) onSized?.invoke()
+    }
 
     fun setPanelSizePercent(percent: Int) {
         panelSizePercent = percent.coerceIn(25, 100)
@@ -63,6 +69,7 @@ class DragFrame(ctx: Context, val key: String) : FrameLayout(ctx) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         post { clampIntoParent() }
+        onSized?.invoke()
     }
 
     var editing = false

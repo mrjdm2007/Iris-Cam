@@ -57,6 +57,8 @@ internal object PhotoGpuProcessor {
         uniform int uPointPass;
         uniform int uBokehShape;
         uniform float uBokehGlow;
+        uniform int uUseMask;
+        uniform int uRefined;
 
 
         vec3 rgbToHsv(vec3 c) {
@@ -70,6 +72,12 @@ internal object PhotoGpuProcessor {
         vec3 hsvToRgb(vec3 c) {
             vec3 p = abs(fract(c.xxx + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
             return c.z * mix(vec3(1.0), clamp(p - 1.0, 0.0, 1.0), c.y);
+        }
+        float fgOf(float c) {
+            // refined (hair) mattes are already shaped: used as they are, so thin low-alpha strands survive
+            if (uRefined == 1) return clamp(c, 0.0, 1.0);
+            float t = clamp((c - 0.16) / 0.68, 0.0, 1.0);
+            return t * t * (3.0 - 2.0 * t);
         }
         void main() {
             vec4 original = texture2D(uSource, vTexCoord);
@@ -92,12 +100,82 @@ internal object PhotoGpuProcessor {
                 float alpha = max(core * vPointColor.a, halo * vPointColor.a * 1.8);
                 if (alpha < 0.003) discard;
                 gl_FragColor = vec4(vPointColor.rgb, alpha);
+            } else if (uMode == 10) {
+                vec3 tc = original.rgb;
+                if (uRadius > 0.0) {
+                    vec2 dc2 = vTexCoord - vec2(0.5);
+                    vec2 fo2 = dc2 * (uRadius * dot(dc2, dc2) * 2.0);
+                    tc.r = texture2D(uSource, vTexCoord + fo2).r;
+                    tc.b = texture2D(uSource, vTexCoord - fo2).b;
+                }
+                if (uDenoise > 0.5) {
+                    float ty = dot(tc, vec3(0.2126, 0.7152, 0.0722));
+                    float tw = 1.0 - smoothstep(0.08, 0.28, ty);
+                    if (tw > 0.001) {
+                        float trr = uDenoise < 1.5 ? 0.09 : (uDenoise < 2.5 ? 0.14 : 0.20);
+                        float tbb = uDenoise < 1.5 ? 0.05 : (uDenoise < 2.5 ? 0.08 : 0.12);
+                        float tss = uDenoise < 1.5 ? 0.12 : (uDenoise < 2.5 ? 0.20 : 0.28);
+                        tc.r *= 1.0 - trr * tw; tc.b *= 1.0 + tbb * tw; tc.g *= 1.0 + tbb * 0.4 * tw;
+                        float ty2 = dot(tc, vec3(0.2126, 0.7152, 0.0722));
+                        tc = mix(vec3(ty2), tc, 1.0 - tss * tw);
+                    }
+                }
+                gl_FragColor = vec4(tc, original.a);
+            } else if (uMode == 9) {
+                vec3 pc = original.rgb;
+                float py = dot(pc, vec3(0.2126, 0.7152, 0.0722));
+                float pw = 1.0 - smoothstep(0.08, 0.28, py);
+                if (pw > 0.001) {
+                    float prr = uRadius < 1.5 ? 0.09 : (uRadius < 2.5 ? 0.14 : 0.20);
+                    float pbb = uRadius < 1.5 ? 0.05 : (uRadius < 2.5 ? 0.08 : 0.12);
+                    float pss = uRadius < 1.5 ? 0.12 : (uRadius < 2.5 ? 0.20 : 0.28);
+                    pc.r *= 1.0 - prr * pw; pc.b *= 1.0 + pbb * pw; pc.g *= 1.0 + pbb * 0.4 * pw;
+                    float py2 = dot(pc, vec3(0.2126, 0.7152, 0.0722));
+                    pc = mix(vec3(py2), pc, 1.0 - pss * pw);
+                }
+                gl_FragColor = vec4(pc, original.a);
+            } else if (uMode == 7) {
+                vec2 dc = vTexCoord - vec2(0.5);
+                vec2 fo = dc * (uRadius * dot(dc, dc) * 2.0);
+                gl_FragColor = vec4(texture2D(uSource, vTexCoord + fo).r, original.g, texture2D(uSource, vTexCoord - fo).b, original.a);
+            } else if (uMode == 8) {
+                vec3 rc = original.rgb;
+                float rl = dot(rc, vec3(0.2126, 0.7152, 0.0722));
+                float rn = rl;
+                float kn = uRadius < 1.5 ? 0.65 : 0.55;
+                if (rl > kn) {
+                    float rx = (rl - kn) / (1.0 - kn);
+                    float ry = uRadius < 1.5 ? rx / (1.0 + 0.5 * rx) : 1.0 - exp(-rx);
+                    rn = kn + (1.0 - kn) * ry;
+                }
+                if (uRadius > 1.5 && rl < 0.1) { rn = rl * (0.88 + 0.12 * smoothstep(0.0, 0.1, rl)); }
+                gl_FragColor = vec4(rc * (rn / max(rl, 0.0001)), original.a);
+            } else if (uMode == 11) {
+                // chroma-only bilateral: Cb/Cr smoothed along edges, luminance untouched (uDenoise = strength 0..1)
+                float yc = dot(original.rgb, vec3(0.299, 0.587, 0.114));
+                vec2 dc = vec2(original.b - yc, original.r - yc);
+                vec2 dsum = dc;
+                float dws = 1.0;
+                for (int j = 0; j < 2; j++) {
+                    float rad = 2.5 * (1.0 + float(j));
+                    for (int i = 0; i < 8; i++) {
+                        float ang = float(i) * 0.7853982;
+                        vec3 q = texture2D(uSource, vTexCoord + vec2(cos(ang), sin(ang)) * uTexel * rad).rgb;
+                        float yq = dot(q, vec3(0.299, 0.587, 0.114));
+                        vec2 dq = vec2(q.b - yq, q.r - yq);
+                        float dl = yq - yc;
+                        vec2 dd = dq - dc;
+                        float wq = exp(dl * dl * -78.0 + dot(dd, dd) * -312.0) * (j == 0 ? 1.0 : 0.6);
+                        dsum += wq * dq;
+                        dws += wq;
+                    }
+                }
+                vec2 f = mix(dc, dsum / dws, clamp(uDenoise, 0.0, 1.0));
+                gl_FragColor = vec4(yc + f.y, yc - (0.299 * f.y + 0.114 * f.x) / 0.587, yc + f.x, original.a);
             } else if (uMode == 6) {
                 gl_FragColor = original;
             } else {
-                float confidence = texture2D(uMask, vTexCoord).r;
-                float t = clamp((confidence - 0.16) / 0.68, 0.0, 1.0);
-                float foreground = t * t * (3.0 - 2.0 * t);
+                float foreground = fgOf(texture2D(uMask, vTexCoord).r);
                 if (uMode == 0) {
                 vec3 softened = texture2D(uBlur, vTexCoord).rgb;
                 gl_FragColor = vec4(mix(softened, original.rgb, foreground), original.a);
@@ -122,7 +200,7 @@ internal object PhotoGpuProcessor {
                         float wy = (y == 0) ? 6.0 : ((y == -1 || y == 1) ? 4.0 : 1.0);
                         vec4 sampleColor = texture2D(uSource, vTexCoord + vec2(float(x), float(y)) * uTexel);
                         float sampleLuma = dot(sampleColor.rgb, vec3(0.299, 0.587, 0.114));
-                        float edgeWeight = exp(-abs(sampleLuma - centerLuma) * 12.0);
+                        float edgeWeight = uDenoise > 0.0 ? exp(-abs(sampleLuma - centerLuma) * 12.0) : 1.0;
                         float weight = wx * wy * mix(1.0, edgeWeight, uDenoise);
                         sum += sampleColor * weight;
                         total += weight;
@@ -133,21 +211,34 @@ internal object PhotoGpuProcessor {
                 vec3 sharpened = denoised + (original.rgb - softened.rgb) * uSharpen;
                 gl_FragColor = vec4(clamp(sharpened, 0.0, 1.0), original.a);
             } else if (uMode == 5) {
-                vec4 sum = vec4(0.0);
-                float total = 0.0;
-                for (int y = -2; y <= 2; y++) {
-                    for (int x = -2; x <= 2; x++) {
-                        float wx = (x == 0) ? 6.0 : ((x == -1 || x == 1) ? 4.0 : 1.0);
-                        float wy = (y == 0) ? 6.0 : ((y == -1 || y == 1) ? 4.0 : 1.0);
-                        float weight = wx * wy;
-                        sum += texture2D(uSource, vTexCoord + vec2(float(x), float(y)) * uTexel * uRadius) * weight;
-                        total += weight;
+                // foreground-aware disc blur: 48 golden-angle taps, Gaussian weights, subject pixels excluded when a mask is given
+                vec3 bsA = vec3(0.0); float btA = 0.0;
+                vec3 bsB = vec3(0.0); float btB = 0.0;
+                float bRad = 2.5 * uRadius;
+                for (int bi = 0; bi < 48; bi++) {
+                    float bq = (float(bi) + 0.5) / 48.0;
+                    float bang = float(bi) * 2.3999632;
+                    vec2 bTc = vTexCoord + vec2(cos(bang), sin(bang)) * sqrt(bq) * bRad * uTexel;
+                    vec3 bCol = texture2D(uSource, bTc).rgb;
+                    float bwg = exp(-3.125 * bq);
+                    bsA += bCol * bwg; btA += bwg;
+                    if (uUseMask == 1) {
+                        float bbw = 1.0 - fgOf(texture2D(uMask, bTc).r);
+                        bsB += bCol * bwg * bbw; btB += bwg * bbw;
                     }
                 }
-                gl_FragColor = sum / total;
+                vec3 bPlain = bsA / btA;
+                if (uUseMask == 1) {
+                    gl_FragColor = vec4(mix(bPlain, bsB / max(btB, 0.0001), smoothstep(0.0, 0.15, btB / btA)), original.a);
+                } else {
+                    gl_FragColor = vec4(bPlain, original.a);
+                }
             } else {
                 vec4 c = original;
                 vec4 graded = vec4(dot(uM0, c), dot(uM1, c), dot(uM2, c), dot(uM3, c)) + uOffset;
+                float dn = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453)
+                         + fract(sin(dot(gl_FragCoord.xy + 17.0, vec2(39.3468, 11.135))) * 24634.6345) - 1.0;
+                graded.rgb += dn / 255.0; // triangular dither: stops 8-bit banding in smooth gradients
                 gl_FragColor = clamp(graded, 0.0, 1.0);
                 }
             }
@@ -161,8 +252,9 @@ internal object PhotoGpuProcessor {
          1f,  1f, 1f, 1f
     )
 
-    fun blendPortrait(source: Bitmap, blurred: Bitmap, mask: FloatArray, maskWidth: Int, maskHeight: Int): Bitmap? =
-        render(source, blurred, mask, maskWidth, maskHeight, 0, 0f, 1f, 0f)
+    /** [hiMask] = native-resolution 8-bit alpha (then [maskWidth] x [maskHeight] is its size and [mask] is ignored). */
+    fun blendPortrait(source: Bitmap, blurred: Bitmap, mask: FloatArray, maskWidth: Int, maskHeight: Int, refined: Boolean = false, hiMask: ByteArray? = null): Bitmap? =
+        render(source, blurred, mask, maskWidth, maskHeight, 0, 0f, 1f, 0f, refined = refined, hiMask = hiMask)
 
     fun shiftBackground(
         source: Bitmap,
@@ -171,12 +263,14 @@ internal object PhotoGpuProcessor {
         maskHeight: Int,
         hueDegrees: Int,
         saturationPercent: Int,
-        temperature: Int
+        temperature: Int,
+        refined: Boolean = false
     ): Bitmap? = render(
         source, null, mask, maskWidth, maskHeight, 1,
         hueDegrees.coerceIn(-180, 180) / 360f,
         saturationPercent.coerceIn(0, 200) / 100f,
-        temperature.coerceIn(-100, 100) * 0.22f / 255f
+        temperature.coerceIn(-100, 100) * 0.22f / 255f,
+        refined = refined
     )
 
     fun compositeOverlay(source: Bitmap, overlay: Bitmap): Bitmap? =
@@ -187,11 +281,58 @@ internal object PhotoGpuProcessor {
         return render(source, null, FloatArray(1), 1, 1, 3, 0f, 1f, 0f, values)
     }
 
+    /** Vintage-glass lateral colour fringing, growing toward the corners (amount = fringe at the corners, ~0.004..0.008). */
+    fun chromaticFringe(source: Bitmap, amount: Float): Bitmap? {
+        if (source.isRecycled || amount <= 0f) return null
+        return render(source, null, FloatArray(1), 1, 1, 7, 0f, 1f, 0f, radiusPixels = amount)
+    }
+
+    /** Chromatic fringe (amount 0 = off) and Purkinje shift (level 0 = off) in a single pass. */
+    fun toneFinish(source: Bitmap, caAmount: Float, purkLevel: Int): Bitmap? {
+        if (source.isRecycled || (caAmount <= 0f && purkLevel <= 0)) return null
+        return render(source, null, FloatArray(1), 1, 1, 10, 0f, 1f, 0f, radiusPixels = caAmount, denoiseStrength = purkLevel.toFloat())
+    }
+
+    /** Purkinje shift (mesopic low-light colour shift), level 1..3. */
+    fun purkinjeShift(source: Bitmap, level: Int): Bitmap? {
+        if (source.isRecycled || level <= 0) return null
+        return render(source, null, FloatArray(1), 1, 1, 9, 0f, 1f, 0f, radiusPixels = level.toFloat())
+    }
+
+    /** Chroma-only bilateral denoise (Cb/Cr), luminance untouched. [strength] 0..1. */
+    fun chromaDenoise(source: Bitmap, strength: Float): Bitmap? {
+        if (source.isRecycled || strength <= 0f) return null
+        return render(source, null, FloatArray(1), 1, 1, 11, 0f, 1f, 0f, denoiseStrength = strength.coerceIn(0f, 1f))
+    }
+
+    /** Highlight roll-off before a non-LUT look (level 1 = soft knee, 2 = filmic). */
+    fun highlightRollOff(source: Bitmap, level: Int): Bitmap? {
+        if (source.isRecycled || level <= 0) return null
+        return render(source, null, FloatArray(1), 1, 1, 8, 0f, 1f, 0f, radiusPixels = level.toFloat())
+    }
+
     /** Full-resolution GPU portrait defocus. */
-    fun gaussianBlur(source: Bitmap, radiusPixels: Float): Bitmap? {
+    fun gaussianBlur(source: Bitmap, radiusPixels: Float, mask: FloatArray? = null, maskWidth: Int = 0, maskHeight: Int = 0, refined: Boolean = false, hiMask: ByteArray? = null): Bitmap? {
         if (source.isRecycled || radiusPixels <= 0f) return null
-        return render(source, null, FloatArray(1), 1, 1, 5, 0f, 1f, 0f,
-            radiusPixels = radiusPixels.coerceIn(0.5f, 18f))
+        val radius = radiusPixels.coerceIn(0.5f, 320f)
+        // wide blurs run on a halved copy (2x2 averages), so the 48 taps stay dense and the pass is far cheaper;
+        // the caller's blend samples the result bilinearly, so it need not be full size
+        var k = 1
+        while (radius / k > 4f && k < 32) k *= 2
+        var cur = source
+        var f = k
+        while (f > 1) {
+            val nx = Bitmap.createScaledBitmap(cur, maxOf(1, cur.width / 2), maxOf(1, cur.height / 2), true)
+            if (cur !== source) cur.recycle()
+            cur = nx
+            f /= 2
+        }
+        val useHi = hiMask != null && maskWidth > 0 && maskHeight > 0 && hiMask.size >= maskWidth * maskHeight
+        val useMask = useHi || (mask != null && maskWidth > 0 && maskHeight > 0 && mask.size >= maskWidth * maskHeight)
+        val out = render(cur, null, if (useMask && mask != null) mask else FloatArray(1), if (useMask) maskWidth else 1, if (useMask) maskHeight else 1,
+            5, 0f, 1f, 0f, radiusPixels = radius / k, useMask = useMask, refined = refined, hiMask = if (useHi) hiMask else null)
+        if (cur !== source) cur.recycle()
+        return out
     }
 
     /** Edge-aware GPU smoothing with restrained detail recovery. */
@@ -226,69 +367,62 @@ internal object PhotoGpuProcessor {
         sharpenStrength: Float = 0f,
         pointData: FloatArray? = null,
         bokehShape: Int = 0,
-        bokehGlow: Float = 0f
+        bokehGlow: Float = 0f,
+        useMask: Boolean = false,
+        refined: Boolean = false,
+        hiMask: ByteArray? = null
+    ): Bitmap? = synchronized(this) {
+        renderLocked(source, blurred, mask, maskWidth, maskHeight, mode, hue, saturation, warmth, matrixValues, radiusPixels, denoiseStrength, sharpenStrength, pointData, bokehShape, bokehGlow, useMask, refined, hiMask)
+    }
+
+    private fun renderLocked(
+        source: Bitmap,
+        blurred: Bitmap?,
+        mask: FloatArray,
+        maskWidth: Int,
+        maskHeight: Int,
+        mode: Int,
+        hue: Float,
+        saturation: Float,
+        warmth: Float,
+        matrixValues: FloatArray?,
+        radiusPixels: Float,
+        denoiseStrength: Float,
+        sharpenStrength: Float,
+        pointData: FloatArray?,
+        bokehShape: Int,
+        bokehGlow: Float,
+        useMask: Boolean,
+        refined: Boolean,
+        hiMask: ByteArray?
     ): Bitmap? {
+        // overlay / blurred layers are sampled by normalised coordinates, so they may be smaller than the source
         if (source.isRecycled ||
-            (mode == 0 && (blurred == null || blurred.isRecycled ||
-                blurred.width != source.width || blurred.height != source.height)) ||
-            (mode == 2 && (blurred == null || blurred.isRecycled ||
-                blurred.width != source.width || blurred.height != source.height)) ||
+            (mode == 0 && (blurred == null || blurred.isRecycled)) ||
+            (mode == 2 && (blurred == null || blurred.isRecycled)) ||
             (mode == 3 && (matrixValues == null || matrixValues.size < 20)) ||
-            (mode <= 1 && (maskWidth < 1 || maskHeight < 1 || mask.size < maskWidth * maskHeight))
+            ((mode <= 1 || useMask) && (maskWidth < 1 || maskHeight < 1 || (hiMask == null && mask.size < maskWidth * maskHeight) || (hiMask != null && hiMask.size < maskWidth * maskHeight)))
         ) return null
 
         val width = source.width
         val height = source.height
-        var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
-        var context: EGLContext = EGL14.EGL_NO_CONTEXT
-        var surface: EGLSurface = EGL14.EGL_NO_SURFACE
         var program = 0
         var framebuffer = 0
         val textures = IntArray(3)
         var maskBitmap: Bitmap? = null
         try {
-            display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-            if (display == EGL14.EGL_NO_DISPLAY) return null
-            val versions = IntArray(2)
-            if (!EGL14.eglInitialize(display, versions, 0, versions, 1)) return null
-
-            val configAttributes = intArrayOf(
-                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-                EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8,
-                EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
-                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
-                EGL14.EGL_NONE
-            )
-            val configs = arrayOfNulls<EGLConfig>(1)
-            val configCount = IntArray(1)
-            if (!EGL14.eglChooseConfig(
-                    display, configAttributes, 0, configs, 0, 1, configCount, 0
-                ) || configCount[0] == 0
-            ) return null
-
-            val contextAttributes = intArrayOf(
-                EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE
-            )
-            context = EGL14.eglCreateContext(
-                display, configs[0], EGL14.EGL_NO_CONTEXT, contextAttributes, 0
-            )
-            val surfaceAttributes = intArrayOf(
-                EGL14.EGL_WIDTH, width, EGL14.EGL_HEIGHT, height, EGL14.EGL_NONE
-            )
-            surface = EGL14.eglCreatePbufferSurface(display, configs[0], surfaceAttributes, 0)
-            if (context == EGL14.EGL_NO_CONTEXT || surface == EGL14.EGL_NO_SURFACE ||
-                !EGL14.eglMakeCurrent(display, surface, surface, context)
-            ) return null
-
+            if (!ensureGl()) return null
             val maxTexture = IntArray(1)
             GLES20.glGetIntegerv(GLES20.GL_MAX_TEXTURE_SIZE, maxTexture, 0)
             if (width > maxTexture[0] || height > maxTexture[0]) return null
 
-            if (mode <= 1) {
+            if (hiMask != null && (mode <= 1 || useMask)) {
+                // native-resolution 8-bit matte: uploaded as it is below (no per-pixel IntArray / ARGB bitmap)
+            } else if (mode <= 1 || useMask) {
                 val maskPixels = IntArray(maskWidth * maskHeight)
                 for (i in maskPixels.indices) {
-                    val v = (mask[i].coerceIn(0f, 1f) * 255f).toInt()
-                    maskPixels[i] = Color.rgb(v, v, v)
+                    val v = (mask[i].coerceIn(0f, 1f) * 255f + 0.5f).toInt()
+                    maskPixels[i] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
                 }
                 maskBitmap = Bitmap.createBitmap(maskWidth, maskHeight, Bitmap.Config.ARGB_8888)
                 maskBitmap.setPixels(maskPixels, 0, maskWidth, 0, 0, maskWidth, maskHeight)
@@ -296,12 +430,13 @@ internal object PhotoGpuProcessor {
                 maskBitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
             }
 
-            program = linkProgram(VERTEX_SHADER, FRAGMENT_SHADER)
-            if (program == 0) return null
+            program = cachedProgram
             GLES20.glGenTextures(3, textures, 0)
             uploadTexture(textures[0], source)
-            uploadTexture(textures[1], maskBitmap)
-            uploadTexture(textures[2], blurred ?: source)
+            if (hiMask != null && (mode <= 1 || useMask)) uploadBytesMask(textures[1], hiMask, maskWidth, maskHeight)
+            else maskBitmap?.let { uploadTexture(textures[1], it) }
+            if (blurred != null) uploadTexture(textures[2], blurred)
+            val blurTex = if (blurred != null) textures[2] else textures[0] // no second upload of the source
 
             val outputTexture = IntArray(1)
             GLES20.glGenTextures(1, outputTexture, 0)
@@ -330,7 +465,7 @@ internal object PhotoGpuProcessor {
             GLES20.glUseProgram(program)
             bindSampler(program, "uSource", textures[0], 0)
             bindSampler(program, "uMask", textures[1], 1)
-            bindSampler(program, "uBlur", textures[2], 2)
+            bindSampler(program, "uBlur", blurTex, 2)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uMode"), mode)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uHue"), hue)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uSaturation"), saturation)
@@ -342,6 +477,8 @@ internal object PhotoGpuProcessor {
             GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uPointPass"), 0)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uBokehShape"), bokehShape)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uBokehGlow"), bokehGlow)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uUseMask"), if (useMask) 1 else 0)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uRefined"), if (refined) 1 else 0)
             if (mode == 3 && matrixValues != null) {
                 GLES20.glUniform4fv(GLES20.glGetUniformLocation(program, "uM0"), 1, matrixValues, 0)
                 GLES20.glUniform4fv(GLES20.glGetUniformLocation(program, "uM1"), 1, matrixValues, 5)
@@ -417,36 +554,78 @@ internal object PhotoGpuProcessor {
             }
 
             val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            val row = IntArray(width)
-            for (y in 0 until height) {
-                for (x in 0 until width) {
-                    val r = bytes.get().toInt() and 255
-                    val g = bytes.get().toInt() and 255
-                    val b = bytes.get().toInt() and 255
-                    val a = bytes.get().toInt() and 255
-                    row[x] = Color.argb(a, r, g, b)
-                }
-                output.setPixels(row, 0, width, 0, y, width, 1)
-            }
+            bytes.rewind()
+            output.copyPixelsFromBuffer(bytes) // one bulk copy instead of 4 ByteBuffer.get() calls per pixel
             GLES20.glDeleteTextures(1, outputTexture, 0)
             return output
         } catch (_: Throwable) {
+            destroyGl() // context may be lost: rebuild on the next call
             return null
         } finally {
             maskBitmap?.recycle()
-            if (framebuffer != 0) GLES20.glDeleteFramebuffers(1, intArrayOf(framebuffer), 0)
-            if (textures.any { it != 0 }) GLES20.glDeleteTextures(3, textures, 0)
-            if (program != 0) GLES20.glDeleteProgram(program)
-            if (display != EGL14.EGL_NO_DISPLAY) {
-                EGL14.eglMakeCurrent(
-                    display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT
-                )
-                if (surface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surface)
-                if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
-                EGL14.eglTerminate(display)
+            try {
+                if (framebuffer != 0) GLES20.glDeleteFramebuffers(1, intArrayOf(framebuffer), 0)
+                if (textures.any { it != 0 }) GLES20.glDeleteTextures(3, textures, 0)
+                if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+                    EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                }
+            } catch (_: Throwable) {
             }
         }
     }
+
+    // One EGL context + compiled program is kept for all still-photo passes (it used to be rebuilt for every pass).
+    private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+    private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
+    private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var cachedProgram = 0
+
+    private fun ensureGl(): Boolean {
+        if (eglDisplay == EGL14.EGL_NO_DISPLAY || eglContext == EGL14.EGL_NO_CONTEXT) {
+            destroyGl()
+            val d = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+            if (d == EGL14.EGL_NO_DISPLAY) return false
+            val versions = IntArray(2)
+            if (!EGL14.eglInitialize(d, versions, 0, versions, 1)) return false
+            val configAttributes = intArrayOf(
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                EGL14.EGL_NONE
+            )
+            val configs = arrayOfNulls<EGLConfig>(1)
+            val configCount = IntArray(1)
+            if (!EGL14.eglChooseConfig(d, configAttributes, 0, configs, 0, 1, configCount, 0) || configCount[0] == 0) return false
+            val ctx = EGL14.eglCreateContext(d, configs[0], EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0)
+            val surf = EGL14.eglCreatePbufferSurface(d, configs[0], intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0)
+            eglDisplay = d; eglContext = ctx; eglSurface = surf
+            if (ctx == EGL14.EGL_NO_CONTEXT || surf == EGL14.EGL_NO_SURFACE) { destroyGl(); return false }
+        }
+        if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) { destroyGl(); return false }
+        if (cachedProgram == 0) {
+            cachedProgram = linkProgram(VERTEX_SHADER, FRAGMENT_SHADER)
+            if (cachedProgram == 0) { destroyGl(); return false }
+        }
+        return true
+    }
+
+    private fun destroyGl() {
+        try {
+            if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+                EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                if (eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglSurface)
+                if (eglContext != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(eglDisplay, eglContext)
+                EGL14.eglTerminate(eglDisplay)
+            }
+        } catch (_: Throwable) {
+        }
+        eglDisplay = EGL14.EGL_NO_DISPLAY; eglContext = EGL14.EGL_NO_CONTEXT; eglSurface = EGL14.EGL_NO_SURFACE
+        cachedProgram = 0
+    }
+
+    /** Frees the shared GL context (call when the app leaves the foreground, if desired). */
+    fun releaseGl() { synchronized(this) { destroyGl() } }
 
     private fun uploadTexture(id: Int, bitmap: Bitmap) {
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
@@ -455,6 +634,19 @@ internal object PhotoGpuProcessor {
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
+    }
+
+    /** One-channel 8-bit matte straight from a ByteArray (the shader reads .r). */
+    private fun uploadBytesMask(id: Int, a: ByteArray, w: Int, h: Int) {
+        val buf = ByteBuffer.allocateDirect(w * h).order(ByteOrder.nativeOrder())
+        buf.put(a, 0, w * h).position(0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, w, h, 0, GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, buf)
     }
 
     private fun bindSampler(program: Int, name: String, texture: Int, unit: Int) {

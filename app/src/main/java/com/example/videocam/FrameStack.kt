@@ -20,7 +20,7 @@ object FrameStack {
         (v * 255f + 0.5f).toInt().coerceIn(0, 255)
     }
 
-    fun sum(jpegs: List<ByteArray>): Bitmap? {
+    fun sum(jpegs: List<ByteArray>, deghost: Boolean = false): Bitmap? {
         if (jpegs.isEmpty()) return null
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(jpegs[0], 0, jpegs[0].size, o)
@@ -29,6 +29,8 @@ object FrameStack {
         if (w <= 0 || h <= 0) return null
         val acc = ShortArray(w * h * 3)
         var used = 0
+        var ref: Bitmap? = null
+        val base = IntArray(w)
         val row = IntArray(w)
         for (j in jpegs) {
             val b = BitmapFactory.decodeByteArray(j, 0, j.size) ?: continue
@@ -36,20 +38,26 @@ object FrameStack {
                 b.recycle()
                 continue
             }
+            val r = ref
+            val (dx, dy) = if (r != null) shift(r, b) else 0 to 0
             for (y in 0 until h) {
-                b.getPixels(row, 0, w, 0, y, w, 1)
+                b.getPixels(row, 0, w, 0, (y + dy).coerceIn(0, h - 1), w, 1)
+                r?.getPixels(base, 0, w, 0, y, w, 1)
                 var k = y * w * 3
                 for (x in 0 until w) {
-                    val p = row[x]
+                    var p = row[(x + dx).coerceIn(0, w - 1)]
+                    // something moved here: take the first frame's pixel instead, so no ghost is added
+                    if (r != null && kotlin.math.abs(((p shr 8) and 0xFF) - ((base[x] shr 8) and 0xFF)) > 36) p = base[x]
                     acc[k] = minOf(ONE, acc[k] + LIN[(p shr 16) and 0xFF]).toShort()
                     acc[k + 1] = minOf(ONE, acc[k + 1] + LIN[(p shr 8) and 0xFF]).toShort()
                     acc[k + 2] = minOf(ONE, acc[k + 2] + LIN[p and 0xFF]).toShort()
                     k += 3
                 }
             }
-            b.recycle()
+            if (deghost && ref == null) ref = b else b.recycle()
             used++
         }
+        ref?.recycle()
         if (used == 0) return null
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         for (y in 0 until h) {
@@ -61,5 +69,60 @@ object FrameStack {
             out.setPixels(row, 0, w, 0, y, w, 1)
         }
         return out
+    }
+
+    /** Hand-shake offset of [b] against [a], found on a 160 px copy. */
+    private fun shift(a: Bitmap, b: Bitmap): Pair<Int, Int> {
+        val w = 160
+        val h = maxOf(16, 160 * a.height / a.width)
+        fun green(s: Bitmap): IntArray {
+            val small = Bitmap.createScaledBitmap(s, w, h, true)
+            val px = IntArray(w * h)
+            small.getPixels(px, 0, w, 0, 0, w, h)
+            if (small !== s) small.recycle()
+            return IntArray(px.size) { (px[it] shr 8) and 0xFF }
+        }
+        val p = green(a)
+        val q = green(b)
+        var best = Long.MAX_VALUE
+        var at = 0 to 0
+        for (dy in -4..4) for (dx in -4..4) {
+            var e = 0L
+            for (y in 4 until h - 4) for (x in 4 until w - 4) e += kotlin.math.abs(p[y * w + x] - q[(y + dy) * w + x + dx])
+            if (e < best) { best = e; at = dx to dy }
+        }
+        return refine(a, b, at.first * a.width / w, at.second * a.height / h)
+    }
+
+    /** Narrows the coarse offset to single pixels on a full-resolution centre patch. */
+    private fun refine(a: Bitmap, b: Bitmap, cx: Int, cy: Int): Pair<Int, Int> {
+        val size = 384
+        val r = a.width / 160 + 2
+        val span = size + 2 * r
+        val x0 = (a.width - size) / 2
+        val y0 = (a.height - size) / 2
+        val bx = x0 + cx - r
+        val by = y0 + cy - r
+        if (x0 < 0 || y0 < 0 || bx < 0 || by < 0 || bx + span > b.width || by + span > b.height) return cx to cy
+        val p = IntArray(size * size)
+        a.getPixels(p, 0, size, x0, y0, size, size)
+        val q = IntArray(span * span)
+        b.getPixels(q, 0, span, bx, by, span, span)
+        var best = Long.MAX_VALUE
+        var at = 0 to 0
+        fun tryAt(dx: Int, dy: Int) {
+            if (dx < -r || dx > r || dy < -r || dy > r) return
+            var e = 0L
+            for (y in 0 until size step 3) for (x in 0 until size step 3) {
+                val g = (p[y * size + x] shr 8) and 0xFF
+                val h = (q[(y + dy + r) * span + x + dx + r] shr 8) and 0xFF
+                e += kotlin.math.abs(g - h)
+            }
+            if (e < best) { best = e; at = dx to dy }
+        }
+        for (dy in -r..r step 3) for (dx in -r..r step 3) tryAt(dx, dy)
+        val (mx, my) = at
+        for (dy in my - 2..my + 2) for (dx in mx - 2..mx + 2) tryAt(dx, dy)
+        return cx + at.first to cy + at.second
     }
 }

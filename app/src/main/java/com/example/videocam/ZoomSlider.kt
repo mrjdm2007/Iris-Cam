@@ -3,7 +3,10 @@ package com.example.videocam
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.animation.ValueAnimator
 import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.animation.DecelerateInterpolator
 import android.view.View
 import kotlin.math.ln
 import kotlin.math.pow
@@ -26,6 +29,12 @@ class ZoomSlider(ctx: Context) : View(ctx) {
         private set
 
     private var log = true
+    /** Wheel mode (exposure compensation): a ruler that spins under a fixed centre mark. */
+    var wheel = false
+        private set
+    private var lastX = 0f
+    private var vt: VelocityTracker? = null
+    private var fling: ValueAnimator? = null
     private var ticks: List<Float> = emptyList()
     private var fmt: (Float) -> String = { "$it" }
 
@@ -64,6 +73,7 @@ class ZoomSlider(ctx: Context) : View(ctx) {
     private fun xFor(f: Float) = pad + f * (width - 2 * pad)
 
     fun configure(lo: Float, hi: Float, logScale: Boolean, tickValues: List<Float>, formatter: (Float) -> String) {
+        wheel = false
         minZ = lo
         maxZ = hi
         log = logScale
@@ -73,22 +83,138 @@ class ZoomSlider(ctx: Context) : View(ctx) {
         invalidate()
     }
 
+    /** Spinning-wheel ruler from [lo] to [hi] with a tick every 1/3 step; about 5 steps are visible at a time. */
+    fun configureWheel(lo: Float, hi: Float) {
+        wheel = true
+        minZ = lo
+        maxZ = hi
+        log = false
+        isEnabled = true
+        invalidate()
+    }
+
+    private val wheelBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF202020.toInt() }
+    private val wheelTick = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeWidth = 2f * d
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val wheelIcon = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFE5B84A.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 2f * d
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val wheelFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE5B84A.toInt() }
+
+    private val wheelLabel = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        textSize = 10f * d
+        isFakeBoldText = true
+    }
+
+    private fun drawWheel(c: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        c.drawRoundRect(0f, 0f, w, h, h / 2f, h / 2f, wheelBg)
+        val x0 = h * 0.45f
+        val x1 = w - h * 0.45f
+        val xc = (x0 + x1) / 2f
+        val half = (x1 - x0) / 2f
+        val perUnit = (x1 - x0) / 5f // five EV across the wheel
+        val labelY = h * 0.36f
+        val tickMid = h * 0.70f
+        val iLo = Math.ceil((minZ * 3f).toDouble()).toInt()
+        val iHi = Math.floor((maxZ * 3f).toDouble()).toInt()
+        for (i in iLo..iHi) {
+            val v = i / 3f
+            val x = xc + (v - zoom) * perUnit
+            if (x < x0 || x > x1) continue
+            val fade = (1f - Math.pow((Math.abs(x - xc) / half).toDouble(), 2.0).toFloat() * 0.7f).coerceIn(0.25f, 1f)
+            val major = i % 3 == 0
+            val len = if (major) h * 0.30f else h * 0.18f
+            wheelTick.color = if (major) 0xFFE5B84A.toInt() else 0xFFE8E4DA.toInt()
+            wheelTick.alpha = (255 * fade).toInt()
+            c.drawLine(x, tickMid - len / 2f, x, tickMid + len / 2f, wheelTick)
+            if (major) {
+                // EV number above every whole stop: -5 ... 0 ... +5
+                val n = i / 3
+                wheelLabel.color = 0xFFE5B84A.toInt()
+                wheelLabel.alpha = (255 * fade).toInt()
+                c.drawText(if (n == 0) "0" else "%+d".format(n), x, labelY + wheelLabel.textSize * 0.35f, wheelLabel)
+            }
+        }
+        // fixed centre mark
+        wheelTick.color = 0xFFF2C14E.toInt()
+        wheelTick.alpha = 255
+        wheelTick.strokeWidth = 4f * d
+        c.drawLine(xc, tickMid - h * 0.24f, xc, tickMid + h * 0.24f, wheelTick)
+        wheelTick.strokeWidth = 2f * d
+    }
+
+    private fun wheelPerUnit(): Float = (width - 0.9f * height) / 5f
+
+    private fun wheelSet(v: Float, snap: Boolean) {
+        val nv = v.coerceIn(minZ, maxZ).let { if (snap) Math.round(it * 3f) / 3f else it }
+        if (nv == zoom) return
+        zoom = nv
+        invalidate()
+        onChange?.invoke(Math.round(nv * 3f) / 3f)
+    }
+
+    private fun wheelTouch(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                fling?.cancel()
+                onInteraction?.invoke()
+                parent?.requestDisallowInterceptTouchEvent(true)
+                lastX = e.x
+                vt?.recycle()
+                vt = VelocityTracker.obtain().also { it.addMovement(e) }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                vt?.addMovement(e)
+                val dx = e.x - lastX
+                lastX = e.x
+                wheelSet(zoom - dx / wheelPerUnit(), false)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                vt?.addMovement(e)
+                vt?.computeCurrentVelocity(1000)
+                val vx = vt?.xVelocity ?: 0f
+                vt?.recycle()
+                vt = null
+                val travel = -vx * 0.22f / wheelPerUnit() // value units the wheel coasts
+                val start = zoom
+                val target = (start + travel).coerceIn(minZ, maxZ)
+                fling?.cancel()
+                fling = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = if (Math.abs(travel) > 0.3f) 450L else 140L
+                    interpolator = DecelerateInterpolator(1.6f)
+                    addUpdateListener { wheelSet(start + (target - start) * (it.animatedValue as Float), it.animatedFraction >= 1f) }
+                    start()
+                }
+            }
+        }
+        return true
+    }
+
     fun setZoomSilently(z: Float) {
         zoom = z
         invalidate()
     }
 
     override fun onDraw(c: Canvas) {
+        if (wheel) { drawWheel(c); return }
         val w = width.toFloat()
         val h = height.toFloat()
-        val cy = h * 0.58f
+        val cy = h * 0.66f
         c.drawRoundRect(0f, 0f, w, h, 14 * d, 14 * d, bg)
         c.drawLine(pad, cy, w - pad, cy, track)
         for (z in ticks) {
             if (z < minZ - 0.01f || z > maxZ + 0.01f) continue
             val x = xFor(frac(z))
             c.drawLine(x, cy - 5 * d, x, cy + 5 * d, tick)
-            c.drawText(fmt(z), x, cy - 8 * d, text)
+            c.drawText(fmt(z), x, cy - 15 * d, text) // above the thumb, never under it
         }
         markA?.let {
             val x = xFor(frac(it))
@@ -109,6 +235,7 @@ class ZoomSlider(ctx: Context) : View(ctx) {
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (wheel) return wheelTouch(e)
         if (!isEnabled) return false
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {

@@ -204,7 +204,7 @@ object HdrFusion {
         return out
     }
 
-    private fun grad(y: IntArray, w: Int, h: Int): IntArray {
+    internal fun grad(y: IntArray, w: Int, h: Int): IntArray {
         val g = IntArray(w * h)
         for (j in 1 until h - 1) for (i in 1 until w - 1) {
             val k = j * w + i
@@ -214,7 +214,7 @@ object HdrFusion {
     }
 
     /** Shift (in small-image pixels) to read [other] at so it lines up with [ref]. */
-    private fun align(ref: IntArray, other: IntArray, w: Int, h: Int): IntArray {
+    internal fun align(ref: IntArray, other: IntArray, w: Int, h: Int): IntArray {
         var sr = 1L
         var so = 1L
         for (i in ref.indices) {

@@ -32,6 +32,17 @@ object UltraHdr {
     fun build(base: ByteArray, dark: ByteArray, midBright: ByteArray, bright: ByteArray, factor: Float): ByteArray? =
         buildInternal(base, dark, midBright, bright, factor)
 
+    /**
+     * Wraps an already finished SDR JPEG and its gain map into an Ultra HDR file. [gainMap] is grayscale where
+     * 0..255 = log(gain) / log([factor]); it must be upright and match the picture's aspect ratio.
+     */
+    fun assemble(base: ByteArray, gainMap: Bitmap, factor: Float): ByteArray? {
+        if (factor < 1.5f) return null
+        val bos = ByteArrayOutputStream()
+        if (!gainMap.compress(Bitmap.CompressFormat.JPEG, 96, bos)) return null
+        return mux(base, bos.toByteArray(), factor)
+    }
+
     private fun buildInternal(base: ByteArray, dark: ByteArray, midBright: ByteArray?, bright: ByteArray?, factor: Float): ByteArray? {
         if (factor < 1.5f) return null
         val gain = makeGainMap(base, dark, midBright, bright, factor) ?: return null
@@ -43,7 +54,7 @@ object UltraHdr {
     private fun decode(b: ByteArray, sample: Int): Bitmap? {
         val o = BitmapFactory.Options()
         o.inSampleSize = sample
-        o.inPreferredConfig = Bitmap.Config.ARGB_8888
+        ImgDecode.opts(o)
         return BitmapFactory.decodeByteArray(b, 0, b.size, o)
     }
 
@@ -171,7 +182,7 @@ object UltraHdr {
         val gm = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         gm.setPixels(px, 0, w, 0, 0, w, h)
         val bos = ByteArrayOutputStream()
-        gm.compress(Bitmap.CompressFormat.JPEG, 90, bos)
+        gm.compress(Bitmap.CompressFormat.JPEG, 96, bos)
         gm.recycle()
         return bos.toByteArray()
     }
