@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="SheetSide"><item name="android:windowEnterAnimation">@anim/sheet_in_side</item><item name="android:windowExitAnimation">@anim/sheet_out_side</item></style>
+    <style name="SheetBottom"><item name="android:windowEnterAnimation">@anim/sheet_in_bottom</item><item name="android:windowExitAnimation">@anim/sheet_out_bottom</item></style>
+    <style name="SheetPage"><item name="android:windowEnterAnimation">@anim/page_in</item><item name="android:windowExitAnimation">@anim/page_out</item></style>
+</resources>

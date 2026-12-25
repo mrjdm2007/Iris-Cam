@@ -26,10 +26,62 @@
         <item name="android:windowFullscreen">true</item>
         <item name="android:windowBackground">#0F0D13</item>
         <item name="materialAlertDialogTheme">@style/ThemeOverlay.IrisCam.MaterialAlertDialog</item>
+        <!-- Menus (TOOLS, GRID, ...) use the same rounded violet surface as dialogs -->
+        <item name="android:popupMenuStyle">@style/Widget.IrisCam.PopupMenu</item>
+        <item name="android:textAppearanceLargePopupMenu">@style/TextAppearance.IrisCam.MenuItem</item>
+        <item name="android:textAppearanceSmallPopupMenu">@style/TextAppearance.IrisCam.MenuItem</item>
     </style>
 
+    <style name="Widget.IrisCam.PopupMenu" parent="@android:style/Widget.Material.PopupMenu">
+        <item name="android:popupBackground">@drawable/bg_popup</item>
+        <item name="android:popupElevation">8dp</item>
+    </style>
+
+    <style name="TextAppearance.IrisCam.MenuItem" parent="@android:style/TextAppearance.Material.Widget.PopupMenu.Large">
+        <item name="android:textSize">15sp</item>
+        <item name="android:textColor">#E6E0E9</item>
+    </style>
+
+    <!-- Dialogs: rounded violet card, spaced title, readable body, lilac text buttons -->
     <style name="ThemeOverlay.IrisCam.MaterialAlertDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
         <item name="colorPrimary">#D0BCFF</item>
         <item name="colorSecondary">#CCC2DC</item>
+        <item name="alertDialogStyle">@style/MaterialAlertDialog.IrisCam</item>
+        <item name="materialAlertDialogTitleTextStyle">@style/MaterialAlertDialog.IrisCam.Title</item>
+        <item name="materialAlertDialogBodyTextStyle">@style/MaterialAlertDialog.IrisCam.Body</item>
+        <item name="buttonBarPositiveButtonStyle">@style/Widget.IrisCam.DialogButton</item>
+        <item name="buttonBarNegativeButtonStyle">@style/Widget.IrisCam.DialogButton</item>
+        <item name="buttonBarNeutralButtonStyle">@style/Widget.IrisCam.DialogButton</item>
+    </style>
+
+    <style name="ShapeAppearance.IrisCam.Dialog" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">24dp</item>
+    </style>
+
+    <style name="MaterialAlertDialog.IrisCam" parent="MaterialAlertDialog.Material3">
+        <item name="shapeAppearance">@style/ShapeAppearance.IrisCam.Dialog</item>
+        <item name="shapeAppearanceOverlay">@null</item>
+        <item name="backgroundTint">#FF1C1A22</item>
+    </style>
+
+    <style name="MaterialAlertDialog.IrisCam.Title" parent="MaterialAlertDialog.Material3.Title.Text">
+        <item name="android:textSize">18sp</item>
+        <item name="android:textColor">#E6E0E9</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:letterSpacing">0.01</item>
+    </style>
+
+    <style name="MaterialAlertDialog.IrisCam.Body" parent="MaterialAlertDialog.Material3.Body.Text">
+        <item name="android:textSize">14sp</item>
+        <item name="android:textColor">#CFC9D6</item>
+        <item name="android:lineSpacingMultiplier">1.3</item>
+    </style>
+
+    <style name="Widget.IrisCam.DialogButton" parent="Widget.Material3.Button.TextButton.Dialog">
+        <item name="android:textSize">14sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">#D0BCFF</item>
+        <item name="android:minHeight">44dp</item>
     </style>
 </resources>
