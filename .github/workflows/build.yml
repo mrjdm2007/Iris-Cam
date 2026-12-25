@@ -3,7 +3,7 @@ name: Build APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, master, 'feature/**']
+    branches: [main, master, 'feature/**', 'ui-layout-wireless-guide', 'workflow-378-camera-fixes']
   pull_request:
     branches: [main, master]
 
@@ -20,12 +20,46 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.7
+          gradle-version: 8.11.1
 
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon
+      - name: Fetch MODNet LiteRT model
+        run: |
+          mkdir -p app/src/main/assets/models
+          curl --fail --location --retry 3 --output app/src/main/assets/models/modnet.tflite https://huggingface.co/litert-community/MODNet-LiteRT/resolve/main/modnet.tflite
+          echo "f7d1e9eca9562abddb60e4b0a3ed0c29441ef09cd621954978f1613914cc64bc  app/src/main/assets/models/modnet.tflite" | sha256sum --check
 
-      - uses: actions/upload-artifact@v4
+      # A release APK must be signed, and updates only install over it if the key stays the same.
+      # Best: add the four IRIS_* repository secrets. Without them a debug key is kept in the Actions cache.
+      - name: Keep the same fallback signing key between builds
+        uses: actions/cache@v4
         with:
-          name: IrisCam-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ~/.android/debug.keystore
+          key: iris-debug-keystore-v1
+
+      - name: Use your own keystore if the secrets are set
+        env:
+          KEYSTORE_B64: ${{ secrets.IRIS_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.IRIS_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.IRIS_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.IRIS_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/iris.jks"
+            {
+              echo "IRIS_KEYSTORE=$RUNNER_TEMP/iris.jks"
+              echo "IRIS_KEYSTORE_PASSWORD=$STORE_PASSWORD"
+              echo "IRIS_KEY_ALIAS=$KEY_ALIAS"
+              echo "IRIS_KEY_PASSWORD=$KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+          fi
+
+      - name: Build release APK
+        run: gradle assembleRelease --no-daemon
+
+      - name: Upload release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: IrisCam-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 14
