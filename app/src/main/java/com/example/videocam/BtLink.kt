@@ -10,7 +10,7 @@ import java.util.concurrent.LinkedBlockingQueue
 /** One Bluetooth connection to another Iris Cam. Messages are [type][length][bytes]. */
 class BtLink(private val source: InputStream, private val sink: OutputStream, private val socket: Closeable, val peer: String) {
     companion object {
-        const val ROLE = 1; const val CONFIG = 2; const val FRAME = 3; const val ACK = 4; const val CMD = 5; const val STATE = 6; const val WANT_VIDEO = 7; const val WIFI = 8; const val HELLO = 9; const val AUDIO = 10; const val PAUSE = 11; const val BYE = 12
+        const val ROLE = 1; const val CONFIG = 2; const val FRAME = 3; const val ACK = 4; const val CMD = 5; const val STATE = 6; const val WANT_VIDEO = 7; const val WIFI = 8; const val HELLO = 9; const val AUDIO = 10; const val PAUSE = 11; const val BYE = 12; const val JPEG = 13; const val PING = 14; const val H264_CONFIG = 15; const val H264 = 16; const val CLIPS = 17; const val CLIP_GET = 18; const val CLIP_DATA = 19
         const val STREAM: Byte = 1
         const val MONITOR: Byte = 2
         @Volatile var pendingStream: BtLink? = null

@@ -47,7 +47,7 @@ class LightActivity : Activity() {
         }
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Ui.rounded(this@LightActivity, 0xF01C1A22.toInt(), 24f, Ui.STROKE)
+            background = Ui.rounded(this@LightActivity, 0xF0161618.toInt(), 24f, Ui.STROKE)
             val p = (20 * dp).toInt()
             setPadding(p, p, p, (16 * dp).toInt())
         }

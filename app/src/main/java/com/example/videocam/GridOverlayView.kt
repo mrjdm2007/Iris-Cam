@@ -58,14 +58,14 @@ class GridOverlayView(ctx: Context) : View(ctx) {
         style = Paint.Style.STROKE
     }
     private val spiral = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFFFB300.toInt()
+        color = Ui.ACCENT
         strokeWidth = 1.1f * density
         style = Paint.Style.STROKE
     }
     // Fibonacci grid uses its own, thinner strokes
     private val fibLine = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xDDFFFFFF.toInt(); strokeWidth = 0.45f * density; style = Paint.Style.STROKE }
     private val fibLineShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x88000000.toInt(); strokeWidth = 1.0f * density; style = Paint.Style.STROKE }
-    private val fibSpiral = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFB300.toInt(); strokeWidth = 0.6f * density; style = Paint.Style.STROKE }
+    private val fibSpiral = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.ACCENT; strokeWidth = 0.6f * density; style = Paint.Style.STROKE }
     private val fibSpiralShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x88000000.toInt(); strokeWidth = 1.3f * density; style = Paint.Style.STROKE }
     private fun fibSeg(c: Canvas, x1: Float, y1: Float, x2: Float, y2: Float) {
         c.drawLine(x1, y1, x2, y2, fibLineShadow)

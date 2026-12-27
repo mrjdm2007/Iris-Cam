@@ -110,7 +110,7 @@ object RawDeveloper {
      * picture is the sensor's own brightness response instead of a colour image turned grey afterwards. Black level and
      * the lens shading map are corrected; then a gentle filmic tone curve is applied.
      */
-    fun developMono(image: Image, chars: CameraCharacteristics, result: TotalCaptureResult): Bitmap {
+    fun developMono(image: Image, chars: CameraCharacteristics, result: TotalCaptureResult, deep: Boolean = false): Bitmap {
         val w = image.width
         val h = image.height
         val plane = image.planes[0]
@@ -213,13 +213,14 @@ object RawDeveloper {
             y += 0.45f * (ss - y)
             y.coerceIn(0f, 1f) * 255f
         }
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val bmp = Deep.create(w, h, deep)
         val band = 32
         val nBands = (h + band - 1) / band
         Perf.parallelFor(nBands) { bi ->
             val y0 = bi * band
             val rowsN = minOf(band, h - y0)
-            val buf = IntArray(w * band)
+            val buf = IntArray(if (deep) 0 else w * band)
+            val half = ShortArray(if (deep) w * rowsN * 4 else 0)
             for (by in 0 until rowsN) {
                 val y = y0 + by
                 val y1 = if (y < h - 1) y + 1 else y - 1
@@ -229,16 +230,30 @@ object RawDeveloper {
                     val x1 = if (x < w - 1) x + 1 else x - 1
                     val v = (((lin[rc + x].toInt() and 0xFFFF) + (lin[rc + x1].toInt() and 0xFFFF) +
                         (lin[rn + x].toInt() and 0xFFFF) + (lin[rn + x1].toInt() and 0xFFFF)) * 0.25f) / 65535f
-                    val g = lut[(v.coerceIn(0f, 1f) * 4095f).toInt()].toInt()
-                    buf[by * w + x] = (0xFF shl 24) or (g shl 16) or (g shl 8) or g
+                    if (deep) {
+                        // interpolate the curve so 10-bit shadows don't step
+                        val f = v.coerceIn(0f, 1f) * 4095f
+                        val i = f.toInt().coerceAtMost(4094)
+                        val g = android.util.Half.toHalf((lut[i] + (lut[i + 1] - lut[i]) * (f - i)) / 255f)
+                        val o = (by * w + x) * 4
+                        half[o] = g; half[o + 1] = g; half[o + 2] = g; half[o + 3] = android.util.Half.toHalf(1f)
+                    } else {
+                        val g = lut[(v.coerceIn(0f, 1f) * 4095f).toInt()].toInt()
+                        buf[by * w + x] = (0xFF shl 24) or (g shl 16) or (g shl 8) or g
+                    }
                 }
             }
-            synchronized(bmp) { bmp.setPixels(buf, 0, w, 0, y0, w, rowsN) }
+            if (deep) Deep.writeHalfRows(bmp, y0, rowsN, half)
+            else synchronized(bmp) { bmp.setPixels(buf, 0, w, 0, y0, w, rowsN) }
         }
         return bmp
     }
 
-    fun develop(image: Image, chars: CameraCharacteristics, result: TotalCaptureResult, trim: Trim): Bitmap {
+    /**
+     * [wide] converts to Display P3 instead of sRGB before anything is clipped, so colours the sensor saw outside sRGB
+     * survive. [deep] returns an RGBA_F16 bitmap (10-bit pipeline).
+     */
+    fun develop(image: Image, chars: CameraCharacteristics, result: TotalCaptureResult, trim: Trim, wide: Boolean = false, deep: Boolean = false): Bitmap {
         val w = image.width
         val h = image.height
         val plane = image.planes[0]
@@ -341,9 +356,18 @@ object RawDeveloper {
             m[8] = 1f
         }
 
+        if (wide) {
+            // linear sRGB -> linear Display P3 (both D65), folded into the camera matrix
+            val p3 = floatArrayOf(0.8224621f, 0.1775380f, 0f, 0.0331941f, 0.9668058f, 0f, 0.0170827f, 0.0723974f, 0.9105199f)
+            val cam = m.copyOf()
+            for (r in 0 until 3) for (c in 0 until 3)
+                m[r * 3 + c] = p3[r * 3] * cam[c] + p3[r * 3 + 1] * cam[3 + c] + p3[r * 3 + 2] * cam[6 + c]
+        }
+
         // 3) tone curve: sRGB encoding with a gentle S-curve and the lens contrast trim
-        val lut = FloatArray(4096) { i ->
-            val x = i / 4095f
+        val top = if (deep) 65535 else 4095 // the finer table keeps 10-bit shadows smooth
+        val lut = FloatArray(top + 1) { i ->
+            val x = i / top.toFloat()
             var y = if (x <= 0.0031308f) 12.92f * x else 1.055f * x.pow(1f / 2.4f) - 0.055f
             val ss = y * y * (3f - 2f * y)
             y += 0.35f * (ss - y)
@@ -357,13 +381,14 @@ object RawDeveloper {
         val inv = 1f / 65535f
 
         // 4) demosaic (bilinear), colour matrix, tone, trim; written in bands to save memory
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val bmp = Deep.create(w, h, deep)
         val band = 32
         val nBands = (h + band - 1) / band
         Perf.parallelFor(nBands) { bi ->
             val y0 = bi * band
-            val buf = IntArray(w * band)
+            val buf = IntArray(if (deep) 0 else w * band)
             val rowsN = minOf(band, h - y0)
+            val half = ShortArray(if (deep) w * rowsN * 4 else 0)
             for (by in 0 until rowsN) {
                 val y = y0 + by
                 val ym = if (y > 0) y - 1 else y + 1
@@ -415,19 +440,26 @@ object RawDeveloper {
                     val cr = (m[0] * rf + m[1] * gf + m[2] * bf).coerceIn(0f, 1f)
                     val cg = (m[3] * rf + m[4] * gf + m[5] * bf).coerceIn(0f, 1f)
                     val cb = (m[6] * rf + m[7] * gf + m[8] * bf).coerceIn(0f, 1f)
-                    var rr = lut[(cr * 4095f).toInt()]
-                    var gg = lut[(cg * 4095f).toInt()]
-                    var bb = lut[(cb * 4095f).toInt()]
+                    var rr = lut[(cr * top).toInt()]
+                    var gg = lut[(cg * top).toInt()]
+                    var bb = lut[(cb * top).toInt()]
                     if (sat != 1f) {
                         val l = 0.2126f * rr + 0.7152f * gg + 0.0722f * bb
                         rr = (l + (rr - l) * sat).coerceIn(0f, 255f)
                         gg = (l + (gg - l) * sat).coerceIn(0f, 255f)
                         bb = (l + (bb - l) * sat).coerceIn(0f, 255f)
                     }
-                    buf[by * w + x] = (0xFF shl 24) or (rr.toInt() shl 16) or (gg.toInt() shl 8) or bb.toInt()
+                    if (deep) {
+                        val o = (by * w + x) * 4
+                        half[o] = android.util.Half.toHalf(rr / 255f)
+                        half[o + 1] = android.util.Half.toHalf(gg / 255f)
+                        half[o + 2] = android.util.Half.toHalf(bb / 255f)
+                        half[o + 3] = android.util.Half.toHalf(1f)
+                    } else buf[by * w + x] = (0xFF shl 24) or (rr.toInt() shl 16) or (gg.toInt() shl 8) or bb.toInt()
                 }
             }
-            synchronized(bmp) { bmp.setPixels(buf, 0, w, 0, y0, w, rowsN) }
+            if (deep) Deep.writeHalfRows(bmp, y0, rowsN, half)
+            else synchronized(bmp) { bmp.setPixels(buf, 0, w, 0, y0, w, rowsN) }
         }
         return bmp
     }

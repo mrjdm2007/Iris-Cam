@@ -51,6 +51,7 @@ data class Config(
     var fps: Int = 30,
     var bitrateMbps: Int = 50,
     var encMode: Int = 0,            // video encoder bitrate mode: 0 VBR, 1 CBR, 2 CQ
+    var videoTenBit: Boolean = false, // HLG 10-bit H.265 video
     var hevc: Boolean = false,       // false = H.264, true = H.265
     var nrOff: Boolean = true,
     var videoNr: Int = 2,            // when not off: 1 = standard (fast), 2 = high quality
@@ -80,6 +81,9 @@ data class Config(
     var mode: Int = 0,               // 0 = video, 1 = photo
     var photoFormat: Int = 0,        // 0 = phone JPEG, 1 = RAW develop, 2 = Ultra HDR 3-frame bracket, 3 = native Ultra HDR JPEG_R
     var saveDng: Boolean = false,
+    var photoFile: Int = 0,          // photo file type: 0 JPEG, 1 JPEG XL, 2 HEIF (RAW is photoFormat 1)
+    var photoP3: Boolean = false,    // 8-bit JPEG in Display P3, developed from RAW
+    var photoTenBit: Boolean = false, // 10-bit RAW pipeline, saved as HEIF or JPEG XL
     var photoQuality: Int = 95,
     var photoW: Int = 0,             // 0 = default ~8 MP capture
     var photoH: Int = 0,
@@ -97,7 +101,7 @@ data class Config(
     var backgroundTemperature: Int = 0,        // neutral temperature
     var portrait: Boolean = false,
     var scene: Int = 0,              // photo scene: 0 normal, 1 night, 2 astro, 3 multi-frame HDR fusion
-    var hdrFrames: Int = 2,          // HDR bracket: 2 to 6 frames (Mertens), default 3
+    var hdrFrames: Int = 2,          // HDR bracket: 2 or 3 frames (Mertens), default 2
     var upscale: Boolean = true,     // default: upscale 8 MP photos to 12.6 MP
     var bw: Boolean = false,         // photo black and white, high contrast
     var blue: Boolean = false,        // cool blue cinematic photo filter
@@ -186,7 +190,7 @@ data class Config(
     fun resetPhoto() {
         val d = Config()
         photoExposureMode = d.photoExposureMode; iso = d.iso; ev = d.ev; evExtra = d.evExtra
-        previewPhotoP = d.previewPhotoP; photoFormat = d.photoFormat; saveDng = d.saveDng; photoQuality = d.photoQuality
+        previewPhotoP = d.previewPhotoP; photoFormat = d.photoFormat; saveDng = d.saveDng; photoFile = d.photoFile; photoP3 = d.photoP3; photoTenBit = d.photoTenBit; photoQuality = d.photoQuality
         photoW = d.photoW; photoH = d.photoH; flashMode = d.flashMode; timer = d.timer; zsl = d.zsl
         photoNr = d.photoNr; photoNrOff = d.photoNrOff; denoiseMode = d.denoiseMode; photoEdgeLevel = d.photoEdgeLevel
         photoFilterIntensity = d.photoFilterIntensity; photoContrast = d.photoContrast; photoContrastByLens = mutableMapOf()
@@ -238,6 +242,9 @@ data class Config(
         mode = o.mode
         photoFormat = o.photoFormat
         saveDng = o.saveDng
+        photoFile = o.photoFile
+        photoP3 = o.photoP3
+        photoTenBit = o.photoTenBit
         photoQuality = o.photoQuality
         photoW = o.photoW
         photoH = o.photoH
@@ -322,6 +329,7 @@ data class Config(
         .put("fps", fps)
         .put("bitrateMbps", bitrateMbps)
         .put("hevc", hevc)
+        .put("videoTenBit", videoTenBit)
         .put("encMode", encMode)
         .put("nrOff", nrOff)
         .put("videoNr", videoNr)
@@ -351,6 +359,9 @@ data class Config(
         .put("mode", mode)
         .put("photoFormat", photoFormat)
         .put("saveDng", saveDng)
+        .put("photoFile", photoFile)
+        .put("photoP3", photoP3)
+        .put("photoTenBit", photoTenBit)
         .put("photoQuality", photoQuality)
         .put("photoW", photoW)
         .put("photoH", photoH)
@@ -488,13 +499,14 @@ data class Config(
                 cameraId = o.optString("cameraId", d.cameraId),
                 hiddenUi = o.optString("hiddenUi", ""),
                 denoiseMode = o.optInt("denoiseMode", 1).coerceIn(0, 2),
-                hdrFrames = o.optInt("hdrFrames", 2).coerceIn(2, 6),
+                hdrFrames = o.optInt("hdrFrames", 2).coerceIn(2, 3),
                 portraitPhotoModel = o.optInt("portraitPhotoModel", 0).coerceIn(0, 1),
                 width = o.optInt("width", d.width),
                 height = o.optInt("height", d.height),
                 fps = o.optInt("fps", d.fps),
                 bitrateMbps = o.optInt("bitrateMbps", d.bitrateMbps),
                 hevc = o.optBoolean("hevc", d.hevc),
+                videoTenBit = o.optBoolean("videoTenBit", d.videoTenBit),
                 encMode = o.optInt("encMode", d.encMode).coerceIn(0, 2),
                 nrOff = o.optBoolean("nrOff", d.nrOff),
                 videoNr = o.optInt("videoNr", 2).coerceIn(1, 2),
@@ -525,6 +537,9 @@ data class Config(
                 mode = o.optInt("mode", d.mode),
                 photoFormat = o.optInt("photoFormat", d.photoFormat),
                 saveDng = o.optBoolean("saveDng", d.saveDng),
+                photoFile = o.optInt("photoFile", d.photoFile).coerceIn(0, 2),
+                photoP3 = o.optBoolean("photoP3", d.photoP3),
+                photoTenBit = o.optBoolean("photoTenBit", d.photoTenBit),
                 photoQuality = o.optInt("photoQuality", d.photoQuality),
                 photoW = if (oldVersion < 7) 0 else o.optInt("photoW", d.photoW),
                 photoH = if (oldVersion < 7) 0 else o.optInt("photoH", d.photoH),

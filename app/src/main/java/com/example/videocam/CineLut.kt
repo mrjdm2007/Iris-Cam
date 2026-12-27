@@ -426,7 +426,8 @@ object CineLut {
         if (amount <= 0f) return src
         val w = src.width
         val h = src.height
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val out = Deep.like(src, w, h)
+        val deep = Deep.isDeep(src)
         val roll = if (d.pure) 0 else ToneFx.roll().coerceIn(0, 2)
         val skinA = if (d.pure) 0f else ToneFx.skinAmount()
         // 32-row bands spread over the cores the Performance setting allows
@@ -434,24 +435,37 @@ object CineLut {
         Perf.parallelFor((h + band - 1) / band) { bi ->
             val y0 = bi * band
             val rows = minOf(band, h - y0)
-            val buf = IntArray(w * rows)
             val rgb = FloatArray(3)
             val tmp = FloatArray(3)
-            src.getPixels(buf, 0, w, 0, y0, w, rows)
-            for (i in buf.indices) {
-                val px = buf[i]
-                var r = ((px shr 16) and 0xFF) / 255f
-                var g = ((px shr 8) and 0xFF) / 255f
-                var b = (px and 0xFF) / 255f
+            val graded = FloatArray(3)
+            fun grade(r0: Float, g0: Float, b0: Float) {
+                var r = r0; var g = g0; var b = b0
                 if (roll > 0) { ToneFx.rollOffCpu(r, g, b, roll, tmp); r = tmp[0].coerceIn(0f, 1f); g = tmp[1].coerceIn(0f, 1f); b = tmp[2].coerceIn(0f, 1f) }
                 sample(d.floats, d.n, r, g, b, rgb)
                 var nr = r + (rgb[0] - r) * amount
                 var ng = g + (rgb[1] - g) * amount
                 var nb = b + (rgb[2] - b) * amount
                 if (skinA > 0f) { ToneFx.skinLockCpu(r, g, b, nr, ng, nb, skinA, tmp); nr = tmp[0]; ng = tmp[1]; nb = tmp[2] }
-                buf[i] = (px and 0xFF000000.toInt()) or (q(nr) shl 16) or (q(ng) shl 8) or q(nb)
+                graded[0] = nr; graded[1] = ng; graded[2] = nb
             }
-            out.setPixels(buf, 0, w, 0, y0, w, rows)
+            if (deep) {
+                val px = Deep.readRows(src, y0, rows)
+                for (i in 0 until w * rows) {
+                    val o = i * 4
+                    grade(px[o].coerceIn(0f, 1f), px[o + 1].coerceIn(0f, 1f), px[o + 2].coerceIn(0f, 1f))
+                    px[o] = graded[0]; px[o + 1] = graded[1]; px[o + 2] = graded[2]
+                }
+                Deep.writeRows(out, y0, rows, px)
+            } else {
+                val buf = IntArray(w * rows)
+                src.getPixels(buf, 0, w, 0, y0, w, rows)
+                for (i in buf.indices) {
+                    val px = buf[i]
+                    grade(((px shr 16) and 0xFF) / 255f, ((px shr 8) and 0xFF) / 255f, (px and 0xFF) / 255f)
+                    buf[i] = (px and 0xFF000000.toInt()) or (q(graded[0]) shl 16) or (q(graded[1]) shl 8) or q(graded[2])
+                }
+                out.setPixels(buf, 0, w, 0, y0, w, rows)
+            }
         }
         return out
     }

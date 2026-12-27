@@ -20,7 +20,7 @@ class WaveformView(ctx: Context) : View(ctx) {
         strokeWidth = 1f * density
     }
     private val dot = Paint().apply {
-        color = 0xFFFFB300.toInt()
+        color = Ui.ACCENT
         strokeWidth = 2f * density
     }
 

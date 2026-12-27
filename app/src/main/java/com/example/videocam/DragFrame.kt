@@ -14,7 +14,7 @@ class DragFrame(ctx: Context, val key: String) : FrameLayout(ctx) {
 
     private val d = resources.displayMetrics.density
     private val outline = GradientDrawable().apply {
-        setStroke((2 * d).toInt(), 0xFFFFB300.toInt())
+        setStroke((2 * d).toInt(), Ui.ACCENT)
         setColor(0x22FFB300)
     }
     private var dx = 0f
@@ -35,6 +35,11 @@ class DragFrame(ctx: Context, val key: String) : FrameLayout(ctx) {
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
         if (changedView === this) onSized?.invoke()
+        if (changedView === this && visibility == View.VISIBLE && isAttachedToWindow && !key.startsWith("tool")) {
+            animate().cancel()
+            alpha = 0f
+            animate().alpha(1f).setDuration(220).start()
+        }
     }
 
     fun setPanelSizePercent(percent: Int) {

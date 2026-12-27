@@ -1,26 +1,48 @@
 package com.example.videocam
 
-import android.media.MediaCodec
-import android.media.MediaCodecInfo
-import android.media.MediaFormat
-import android.view.Surface
 import java.io.DataInputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
-import java.nio.ByteBuffer
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Camera side: controls and status travel over Bluetooth, 720p H.264 over Wi-Fi. */
+/** Camera side: controls and status travel over Bluetooth, picture and sound over Wi-Fi. */
 class BtStreamer(
     private val control: BtLink,
-    private val grade: PreviewGrade,
-    private val rotation: () -> Int,
     private val state: ((String) -> Unit) -> Unit,
     private val onCommand: (String, String) -> Unit,
-    private val onClosed: () -> Unit
+    private val onClosed: () -> Unit,
+    private val snapshot: (hd: Boolean, quality: Int, done: (ByteArray?) -> Unit) -> Boolean,
+    private val h264: () -> Boolean,
+    private val grade: () -> PreviewGrade,
+    private val rotation: () -> Int,
+    private val clips: () -> ByteArray,
+    private val clip: (Long) -> Pair<Long, java.io.InputStream>?
 ) {
+    @Volatile private var copying = -1L
+
+    /** Sends one clip in small pieces, waiting for the link so the live picture keeps moving. */
+    private fun copy(link: BtLink, id: Long) {
+        copying = id
+        if (id < 0) return
+        Thread {
+            runCatching {
+                clip(id)?.second?.use { input ->
+                    val buf = ByteArray(128 * 1024)
+                    fun piece(n: Int) = java.nio.ByteBuffer.allocate(8 + n).putLong(id).put(buf, 0, n).array()
+                    while (running && link.alive && copying == id) {
+                        if (link.pending() > 1) { Thread.sleep(5); continue }
+                        val n = input.read(buf)
+                        if (n < 0) { link.send(BtLink.CLIP_DATA, piece(0)); break }
+                        if (n > 0) link.send(BtLink.CLIP_DATA, piece(n))
+                    }
+                }
+            }
+        }.start()
+    }
+
+    @Volatile private var h264Failed = false
     @Volatile private var running = true
     @Volatile private var video: BtLink? = null
     private var server: ServerSocket? = null
@@ -29,40 +51,43 @@ class BtStreamer(
     /** Why the camera side is paused (app in background, settings open), or null while live. */
     @Volatile var pause: String? = null
     @Volatile private var viewerAway = false
-    @Volatile private var restart = false
-    @Volatile private var shortSide = 720
-    @Volatile private var viewerHevc = false
-    private var hevcFailed = false
-    private val hevcEncoder = Codecs.hardwareHevc(true)
-    @Volatile private var highFailed = false
+    @Volatile private var heard = System.currentTimeMillis()
+    @Volatile private var hd = true
+    @Volatile private var quality = 86
+    @Volatile private var weak = false
     private val inFlight = AtomicInteger(0)
+    private val sentTimes = java.util.concurrent.ConcurrentLinkedQueue<Long>()
 
     fun start() {
+        heard = System.currentTimeMillis()
         control.onMessage = { type, data ->
+            heard = System.currentTimeMillis()
             if (type == BtLink.WANT_VIDEO) { // data: 1 = the monitor has no video connection
                 viewerAway = false
-                viewerHevc = data.getOrNull(1) == 1.toByte()
-                if (video?.alive == true && data.firstOrNull() != 1.toByte()) restart = true // fresh key frame on the open connection
-                else if (System.currentTimeMillis() - offeredAt > 4000) offerVideo()
+                if ((video?.alive != true || data.firstOrNull() == 1.toByte()) && System.currentTimeMillis() - offeredAt > 2500) offerVideo()
             }
             if (type == BtLink.PAUSE) viewerAway = true
-            if (type == BtLink.CMD) String(data).split('\n').let { if (it.size == 2) { if (it[0] == "monres") shortSide = if (it[1] == "1080") 1080 else 720 else onCommand(it[0], it[1]) } }
+            if (type == BtLink.CMD) String(data).split('\n').let { if (it.size == 2) { if (it[0] == "monres") hd = it[1] == "1080" else onCommand(it[0], it[1]) } }
         }
         control.onClosed = { onClosed() }
         Thread {
             while (running && control.alive) {
+                // the monitor pings while it is watching; silence means the link is half-dead
+                if (!viewerAway && System.currentTimeMillis() - heard > 10_000) { control.close(); break }
                 val why = pause
+                if (control.pending() > 2) { Thread.sleep(200); continue } // Bluetooth is behind: skip, don't pile up
                 if (why == null) state { control.send(BtLink.STATE, it.toByteArray()) }
                 else control.send(BtLink.STATE, org.json.JSONObject().put("paused", why).toString().toByteArray())
                 Thread.sleep(400)
             }
         }.start()
-        Thread { encodeLoop() }.start()
+        Thread { pictureLoop() }.start()
     }
 
-    /** Microphone samples from the camera phone (48 kHz mono). Dropped when the link is busy, to stay live. */
+    /** Microphone samples (48 kHz mono), sent over Wi-Fi with the picture. Dropped when the link is busy, to stay live. */
     fun pushAudio(pcm: ByteArray, n: Int) {
-        if (pause == null && !viewerAway && control.pending() < 5) control.send(BtLink.AUDIO, Adpcm.encode(pcm, n))
+        val v = video?.takeIf { it.alive } ?: return
+        if (pause == null && !viewerAway && v.pending() < 16) v.send(BtLink.AUDIO, Adpcm.encode(pcm, n))
     }
 
     fun stop(sayBye: Boolean = false) {
@@ -73,11 +98,7 @@ class BtStreamer(
         runCatching { server?.close() }
     }
 
-    private fun addresses(): List<String> = runCatching {
-        NetworkInterface.getNetworkInterfaces().toList()
-            .filter { it.isUp && (it.name.startsWith("wlan") || it.name.startsWith("ap") || it.name.startsWith("swlan")) }
-            .flatMap { it.inetAddresses.toList() }.filterIsInstance<Inet4Address>().mapNotNull { it.hostAddress }
-    }.getOrDefault(emptyList())
+    private fun addresses(): List<String> = LanCameras.localAddresses()
 
     /** Opens a one-time port and tells the monitor, over Bluetooth, where to connect. */
     private fun offerVideo() {
@@ -94,11 +115,14 @@ class BtStreamer(
                 if (String(got) != token) { sock.close(); return@runCatching }
                 sock.soTimeout = 0
                 sock.tcpNoDelay = true
+                sock.sendBufferSize = 512 * 1024
                 sock.trafficClass = 0x88 // ask the network to treat this as video
                 inFlight.set(0)
+                sentTimes.clear()
                 val link = BtLink(sock.getInputStream(), sock.getOutputStream(), sock, control.peer)
-                link.onMessage = { type, _ -> if (type == BtLink.ACK) ackAt = System.currentTimeMillis()
-                    if (type == BtLink.ACK) inFlight.updateAndGet { maxOf(0, it - 1) } }
+                link.onMessage = { type, data -> if (type == BtLink.ACK) acknowledged() else if (type == BtLink.PING) link.send(BtLink.PING, data)
+                    else if (type == BtLink.CLIPS) Thread { runCatching { link.send(BtLink.CLIPS, clips()) } }.start()
+                    else if (type == BtLink.CLIP_GET && data.size == 8) copy(link, java.nio.ByteBuffer.wrap(data).long) }
                 video = link
                 link.start()
             }
@@ -107,98 +131,47 @@ class BtStreamer(
         control.send(BtLink.WIFI, "${s.localPort} $token ${addresses().joinToString(" ")}".toByteArray())
     }
 
-    private fun p1080() = shortSide == 1080
+    /** Lower the JPEG quality when pictures take long to arrive, raise it again when the network is quick. */
+    private fun acknowledged() {
+        val now = System.currentTimeMillis()
+        ackAt = now
+        val took = now - (sentTimes.poll() ?: now)
+        quality = if (took > 250) (quality - 4).coerceAtLeast(60) else if (took < 140) (quality + 1).coerceAtMost(92) else quality
+        if (quality <= 60) weak = true else if (quality >= 85) weak = false
+        inFlight.updateAndGet { maxOf(0, it - 1) }
+    }
 
-    private fun encodeLoop() {
-        var codec: MediaCodec? = null
-        var surface: Surface? = null
-        var current: List<Int> = emptyList()
-        var link: BtLink? = null
-        var config = ByteArray(0)
-        val info = MediaCodec.BufferInfo()
-        var bitrate = 8_000_000
-        var offered = 0
-        var skipped = 0
-        fun release() {
-            if (surface != null && grade.mirror === surface) grade.mirror = null
-            runCatching { codec?.stop() }
-            runCatching { codec?.release() }
-            surface?.release()
-            codec = null; surface = null; current = emptyList()
-        }
+    private fun pictureLoop() {
         try {
             while (running && control.alive) {
                 val v = video?.takeIf { it.alive }
-                val sw = grade.srcW
-                val sh = grade.srcH
-                if (v == null || sw == 0 || sh == 0 || pause != null || viewerAway) { release(); Thread.sleep(100); continue }
-                // short side 720, same shape as the preview, sizes divisible by 16
-                fun round(x: Int) = (x + 8) / 16 * 16
-                val p = shortSide
-                val w = if (sw <= sh) p else round(p * sw / sh)
-                val h = if (sw <= sh) round(p * sh / sw) else p
-                val hevc = viewerHevc && hevcEncoder && !hevcFailed
-                val mime = if (hevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
-                val want = listOf(w, h, rotation(), if (hevc) 1 else 0)
-                if (want != current || v !== link || restart) {
-                    restart = false
-                    release()
-                    current = want; link = v; inFlight.set(0)
-                    bitrate = if (p == 1080) 20_000_000 else 12_000_000
-                    val f = MediaFormat.createVideoFormat(mime, w, h).apply {
-                        setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                        setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-                        setInteger(MediaFormat.KEY_FRAME_RATE, 30)
-                        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 5) // TCP loses nothing, so fewer large key frames
-                        setInteger(MediaFormat.KEY_PRIORITY, 0)
-                        setInteger(MediaFormat.KEY_LATENCY, 1)
-                        setInteger(MediaFormat.KEY_OPERATING_RATE, 60)
-                        if (android.os.Build.VERSION.SDK_INT >= 29) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-                    }
-                    val high = !hevc && !highFailed
-                    if (high) {
-                        f.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
-                        f.setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel41)
-                    }
-                    val c = MediaCodec.createEncoderByType(mime)
-                    codec = c
+                if (v == null || pause != null || viewerAway) { Thread.sleep(100); continue }
+                if (h264() && !h264Failed) {
                     try {
-                        c.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                        H264Sender.run(v, grade, rotation, { hd }) { running && pause == null && !viewerAway && video === v && h264() }
                     } catch (e: Exception) {
-                        // drop one feature at a time until this phone's encoder accepts the format
-                        if (hevc) hevcFailed = true else if (high) highFailed = true else if (p == 1080) shortSide = 720 else throw e
-                        release()
-                        continue
+                        android.util.Log.w("IrisCam", "H.264 failed, using JPEG", e)
+                        h264Failed = true
                     }
-                    surface = c.createInputSurface()
-                    c.start()
-                    grade.mirrorW = w; grade.mirrorH = h
-                    // skip camera frames while 4 are still on their way, so delay can't pile up
-                    grade.mirrorGate = { offered++; (inFlight.get() < 2).also { if (it) inFlight.incrementAndGet() else skipped++ } }
-                    grade.mirror = surface
+                    Thread.sleep(100)
+                    continue
                 }
-                val c = codec ?: continue
-                if (inFlight.get() >= 2 && System.currentTimeMillis() - ackAt > 1500) { inFlight.set(0); ackAt = System.currentTimeMillis() }
-                if (offered >= 60) { // raise quality on a good network, lower it when frames back up
-                    bitrate = if (skipped > 8) (bitrate * 3 / 4).coerceAtLeast(4_000_000) else if (skipped == 0) (bitrate * 9 / 8).coerceAtMost(if (p1080()) 35_000_000 else 22_000_000) else bitrate
-                    offered = 0; skipped = 0
-                    c.setParameters(android.os.Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrate) })
+                val start = System.currentTimeMillis()
+                // at most 4 pictures on their way, so delay can't pile up
+                if (inFlight.get() >= 4 && start - ackAt > 1500) { inFlight.set(0); sentTimes.clear(); ackAt = start }
+                if (inFlight.get() < 4) {
+                    inFlight.incrementAndGet()
+                    val captured = snapshot(hd && !weak, quality) { jpeg ->
+                        if (jpeg != null && v.alive) { sentTimes.add(System.currentTimeMillis()); v.send(BtLink.JPEG, jpeg) }
+                        else inFlight.updateAndGet { maxOf(0, it - 1) }
+                    }
+                    if (!captured) inFlight.updateAndGet { maxOf(0, it - 1) }
                 }
-                val i = c.dequeueOutputBuffer(info, 10_000)
-                if (i < 0) continue
-                val data = ByteArray(info.size)
-                c.getOutputBuffer(i)!!.apply { position(info.offset); limit(info.offset + info.size); get(data) }
-                c.releaseOutputBuffer(i, false)
-                if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
-                    config = data
-                    v.send(BtLink.CONFIG, ByteBuffer.allocate(16 + config.size).putInt(current[0]).putInt(current[1]).putInt(current[2]).putInt(current[3]).put(config).array())
-                } else v.send(BtLink.FRAME, data)
+                Thread.sleep((33 - (System.currentTimeMillis() - start)).coerceAtLeast(5)) // 30 fps at most
             }
         } catch (t: Throwable) {
             android.util.Log.w("IrisCam", "Monitor video failed", t)
             control.close()
-        } finally {
-            release()
         }
     }
 }

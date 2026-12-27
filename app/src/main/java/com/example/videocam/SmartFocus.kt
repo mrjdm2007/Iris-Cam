@@ -76,6 +76,10 @@ class SmartFocus(
 
     private fun dp(v: Int) = (v * ctx.resources.displayMetrics.density).toInt()
 
+    /** What a monitor can tap to pull focus to. */
+    fun remote() = org.json.JSONArray().also { a -> targets.forEach { a.put(org.json.JSONObject().put("id", it.id).put("label", it.label).put("on", it.id == selected)) } }
+    fun pick(id: Int) { targets.firstOrNull { it.id == id }?.let { select(it) } }
+
     /** Called from the UI loop. */
     fun tick() {
         val mode = cfg().smartFocus

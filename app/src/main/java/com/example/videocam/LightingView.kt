@@ -117,7 +117,7 @@ object LightingPicker {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(8), dp(6), dp(8), dp(6))
-                if (i == selected) setBackgroundColor(0x33D0BCFF)
+                if (i == selected) setBackgroundColor(0x33F2B445)
                 else {
                     val tv = android.util.TypedValue()
                     if (activity.theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)) setBackgroundResource(tv.resourceId)
@@ -146,7 +146,7 @@ object LightingPicker {
             })
             texts.addView(TextView(activity).apply {
                 text = m.desc
-                setTextColor(0xFFCAC4D0.toInt())
+                setTextColor(0xFFC6C6C9.toInt())
                 textSize = 12f
                 setPadding(0, dp(2), 0, 0)
             })

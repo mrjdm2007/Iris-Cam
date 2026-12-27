@@ -68,9 +68,11 @@ class BtLinkActivity : Activity() {
         title = label("Looking for phones", 26f)
         status = label("Open this screen on both phones.", 14f, Ui.BODY)
         pulse = PulseView(this)
+        val note = label("For the Bluetooth method, the Iris Cam app must be open on both phones.", 13f, Ui.WARN)
         body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         page.addView(title)
         page.addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        page.addView(note, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         page.addView(pulse, LinearLayout.LayoutParams(-1, dp(220)))
         page.addView(body)
         setContentView(ScrollView(this).apply { setBackgroundColor(Ui.BG); addView(page) })
@@ -135,6 +137,7 @@ class BtLinkActivity : Activity() {
         finder.connect(p) { sock ->
             connecting = false
             if (sock != null) linked(sock)
+            else if (reconnect) { finder.stop(); main.postDelayed({ if (reconnect && link == null && !isFinishing) finder.start() }, 1000) }
             else if (!reconnect) { finder.stop(); found.clear(); showSearchScreen(); fail("Couldn't connect to ${p.name}.") }
         }
     }
@@ -150,7 +153,12 @@ class BtLinkActivity : Activity() {
         l.onClosed = { main.post { lost(l) } }
         l.start()
         l.send(BtLink.HELLO, "${BtFinder.myId(this)}\n${Build.MODEL}".toByteArray())
-        if (reconnect) { myRole = BtLink.MONITOR; l.send(BtLink.ROLE, byteArrayOf(myRole)) } else askRole()
+        if (reconnect) {
+            myRole = BtLink.MONITOR
+            l.send(BtLink.ROLE, byteArrayOf(myRole))
+            // if the camera phone never answers on this link, drop it and search again
+            main.postDelayed({ if (link === l && reconnect) l.close() }, 7000)
+        } else askRole()
     }
 
     private fun onMessage(l: BtLink, type: Int, data: ByteArray) {

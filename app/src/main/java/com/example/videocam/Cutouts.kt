@@ -154,7 +154,7 @@ object CutoutCache {
         val w = small.width
         val h = small.height
         try {
-            val result = Tasks.await(subject.process(InputImage.fromBitmap(small, 0)), 60, TimeUnit.SECONDS)
+            val result = Tasks.await(subject.process(InputImage.fromBitmap(Deep.to8(small), 0)), 60, TimeUnit.SECONDS)
             val buf = result.foregroundConfidenceMask?.duplicate() ?: return null
             val mask = FloatArray(w * h)
             if (buf.remaining() < mask.size) return null

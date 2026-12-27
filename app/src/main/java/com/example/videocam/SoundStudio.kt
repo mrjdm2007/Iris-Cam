@@ -38,7 +38,7 @@ object FullPage {
     fun show(a: Activity, title: String, fill: (LinearLayout, Dialog) -> Unit): Dialog {
         val dlg = Dialog(a, android.R.style.Theme_Material_NoActionBar_Fullscreen)
         val col = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(a, 24), dp(a, 12), dp(a, 24), dp(a, 32)) }
-        val scroll = ScrollView(a).apply { setBackgroundColor(0xFF121016.toInt()); fitsSystemWindows = true; addView(col) }
+        val scroll = ScrollView(a).apply { setBackgroundColor(Ui.BAR); fitsSystemWindows = true; addView(col) }
         fun render() {
             val y = scroll.scrollY
             col.removeAllViews()
@@ -46,7 +46,7 @@ object FullPage {
             fill(col, dlg)
             scroll.post { scroll.scrollTo(0, y) }
         }
-        val page = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF121016.toInt()); fitsSystemWindows = true }
+        val page = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Ui.BAR); fitsSystemWindows = true }
         scroll.fitsSystemWindows = false
         page.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         page.addView(Ui.backButton(a, dlg))
@@ -89,6 +89,7 @@ object SoundStudio {
         val t = FullPage.text(c, label(value), 13f).apply { setPadding(0, FullPage.dp(c, 16), 0, FullPage.dp(c, 4)) }
         col.addView(t)
         col.addView(SeekBar(c).apply {
+            Fx.tint(this)
             this.max = max - min
             progress = (value - min).coerceIn(0, max - min)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -105,39 +106,70 @@ object SoundStudio {
 
     /** [inputRows] = the input device / source rows, which belong to the camera screen. */
     fun show(a: Activity, inputRows: () -> List<Pair<String, () -> Unit>>) {
+        var entered = false // the entrance plays once, not after every popup
         FullPage.show(a, "Sound studio") { col, dlg ->
             val s = settings
             inputRows().forEach { (label, action) -> col.addView(FullPage.row(a, label, action)) }
-            fun redraw() {
-                val parent = col.parent as? View
-                val y = parent?.scrollY ?: 0
-                dlg.dismiss()
-                show(a, inputRows)
+            val rows = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(rows)
+            var previous = s.bands.copyOf()
+            fun draw(animateAll: Boolean) {
+                val now = settings
+                rows.removeAllViews()
+                fun dp(v: Int) = FullPage.dp(a, v)
+                fun section(title: String) = LinearLayout(a).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(16), dp(14), dp(16), dp(14))
+                    background = Fx.gradient(a, Ui.CARD, Ui.CARD, 22f, Ui.STROKE)
+                    addView(Ui.text(a, title.uppercase(), 11f, Ui.ACCENT, bold = true, spacing = 0.14f).apply { setPadding(0, 0, 0, dp(10)) })
+                    rows.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+                }
+                val head = section("Processing")
+                val line = LinearLayout(a).apply { gravity = Gravity.CENTER_VERTICAL }
+                line.addView(Ui.text(a, if (now.enabled) "On: your settings shape the recording" else "Off: audio is recorded untouched", 14f, Ui.TEXT, lineSpacing = 1.2f), LinearLayout.LayoutParams(0, -2, 1f))
+                line.addView(Fx.Toggle(a, now.enabled) { on -> save(a, settings.copy(enabled = on)); draw(false) })
+                head.addView(line)
+
+                val inputs = section("Input")
+                inputRows().forEach { (label, action) -> inputs.addView(FullPage.row(a, label, action)) }
+
+                val tone = section("Tone")
+                val chips = LinearLayout(a)
+                AudioDsp.PRESETS.forEach { (name, bands) ->
+                    val on = now.enabled && bands.contentEquals(now.bands)
+                    chips.addView(Ui.text(a, name, 13f, if (on) Ui.ON_ACCENT else Ui.TEXT, bold = true).apply {
+                        setPadding(dp(14), dp(10), dp(14), dp(10))
+                        background = Ui.surface(a, if (on) Ui.ACCENT else Ui.TILE, 20f)
+                        setOnClickListener { previous = settings.bands.copyOf(); save(a, settings.copy(enabled = true, bands = bands.copyOf())); draw(false) }
+                        Ui.pressFx(this)
+                    }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
+                }
+                tone.addView(android.widget.HorizontalScrollView(a).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
+                tone.addView(EqView(a, now.bands.copyOf(), previous) { previous = it.copyOf(); save(a, settings.copy(enabled = true, bands = it.copyOf())); draw(false) },
+                    LinearLayout.LayoutParams(-1, dp(210)).apply { topMargin = dp(12) })
+                previous = now.bands.copyOf()
+
+                val level = section("Level")
+                slider(a, level, -12, 24, now.gainDb.roundToInt(), { "Digital input gain: $it dB" }) { save(a, settings.copy(enabled = true, gainDb = it.toFloat())) }
+                slider(a, level, -12, 0, now.ceilingDb.roundToInt(), { "Hard peak ceiling: $it dBFS" }) { save(a, settings.copy(enabled = true, ceilingDb = it.toFloat())) }
+                slider(a, level, 0, 20, now.lowCutHz / 10, { if (it == 0) "Low cut: Off" else "Low cut: ${it * 10} Hz" }) { save(a, settings.copy(enabled = true, lowCutHz = it * 10)) }
+                slider(a, level, -90, -30, now.gateDb.roundToInt(), { if (it <= -90) "Noise gate: Off" else "Noise gate: below $it dBFS" }) { save(a, settings.copy(enabled = true, gateDb = it.toFloat())) }
+                if (animateAll) Fx.stagger(rows, 70)
             }
-            col.addView(FullPage.row(a, "Processing: ${if (s.enabled) "On" else "Off (audio recorded untouched)"}") {
-                save(a, settings.copy(enabled = !settings.enabled)); redraw()
-            })
-            col.addView(FullPage.text(a, "Quick presets", 13f, Color.GRAY).apply { setPadding(0, FullPage.dp(a, 16), 0, 0) })
-            AudioDsp.PRESETS.forEach { (name, bands) ->
-                val on = s.enabled && bands.contentEquals(s.bands)
-                col.addView(FullPage.row(a, (if (on) "✓ " else "") + name) {
-                    save(a, settings.copy(enabled = true, bands = bands.copyOf())); redraw()
-                })
-            }
-            col.addView(FullPage.text(a, "16-band equaliser (±12 dB), drag the bars", 13f, Color.GRAY).apply { setPadding(0, FullPage.dp(a, 16), 0, 0) })
-            col.addView(EqView(a, s.bands.copyOf()) { save(a, settings.copy(enabled = true, bands = it.copyOf())) },
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, FullPage.dp(a, 190)))
-            slider(a, col, -12, 24, s.gainDb.roundToInt(), { "Digital input gain: $it dB" }) { save(a, settings.copy(enabled = true, gainDb = it.toFloat())) }
-            slider(a, col, -12, 0, s.ceilingDb.roundToInt(), { "Hard peak ceiling: $it dBFS" }) { save(a, settings.copy(enabled = true, ceilingDb = it.toFloat())) }
-            slider(a, col, 0, 20, s.lowCutHz / 10, { if (it == 0) "Low cut: Off" else "Low cut: ${it * 10} Hz" }) { save(a, settings.copy(enabled = true, lowCutHz = it * 10)) }
-            slider(a, col, -90, -30, s.gateDb.roundToInt(), { if (it <= -90) "Noise gate: Off" else "Noise gate: below $it dBFS" }) { save(a, settings.copy(enabled = true, gateDb = it.toFloat())) }
+            draw(!entered)
+            entered = true
         }
     }
 
-    private class EqView(c: Context, private val bands: FloatArray, private val changed: (FloatArray) -> Unit) : View(c) {
+    private class EqView(c: Context, private val bands: FloatArray, private val from: FloatArray, private val changed: (FloatArray) -> Unit) : View(c) {
+        private var grow = 0f // the curve glides from the previous preset to this one
+        private var held = -1
+        init {
+            android.animation.ValueAnimator.ofFloat(0f, 1f).apply { duration = 350; addUpdateListener { grow = it.animatedValue as Float; invalidate() } }.start()
+        }
         private val d = c.resources.displayMetrics.density
-        private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF49454F.toInt(); strokeWidth = 3 * d }
-        private val bar = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFB300.toInt(); strokeWidth = 5 * d }
+        private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF47474B.toInt(); strokeWidth = 3 * d }
+        private val bar = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.ACCENT; strokeWidth = 5 * d }
         private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.LTGRAY; textSize = 8 * d; textAlign = Paint.Align.CENTER }
         private val top = 16 * d
         private fun bottom() = height - 18 * d
@@ -145,15 +177,23 @@ object SoundStudio {
         override fun onDraw(c: Canvas) {
             val w = width / bands.size.toFloat()
             val mid = (top + bottom()) / 2
+            val curve = android.graphics.Path()
+            val xs = FloatArray(bands.size) { w * it + w / 2 }
+            val ys = FloatArray(bands.size) { mid - (from[it] + (bands[it] - from[it]) * grow) / 12f * (bottom() - top) / 2 }
+            curve.moveTo(xs[0], ys[0])
+            for (i in 1 until bands.size) curve.cubicTo(xs[i - 1] + w / 2, ys[i - 1], xs[i] - w / 2, ys[i], xs[i], ys[i])
+            for (i in bands.indices) c.drawLine(xs[i], top, xs[i], bottom(), track)
+            c.drawLine(0f, mid, width.toFloat(), mid, track)
+            val area = android.graphics.Path(curve).apply { lineTo(xs.last(), bottom()); lineTo(xs[0], bottom()); close() }
+            val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = android.graphics.LinearGradient(0f, top, 0f, bottom(), 0x88F2B445.toInt(), 0x00F2B445, android.graphics.Shader.TileMode.CLAMP) }
+            c.drawPath(area, fill)
+            c.drawPath(curve, Paint(bar).apply { style = Paint.Style.STROKE; strokeWidth = 3 * d })
             for (i in bands.indices) {
-                val x = w * i + w / 2
-                val y = mid - bands[i] / 12f * (bottom() - top) / 2
-                c.drawLine(x, top, x, bottom(), track)
-                c.drawLine(x, mid, x, y, bar)
-                c.drawCircle(x, y, 5 * d, bar)
+                if (i == held) c.drawCircle(xs[i], ys[i], 11 * d, Paint(bar).apply { alpha = 70 })
+                c.drawCircle(xs[i], ys[i], 4.5f * d, bar)
                 val f = AudioDsp.FREQS[i]
-                c.drawText(if (f >= 1000) "${(f / 1000f).toString().removeSuffix(".0")}k" else "$f", x, height - 5 * d, label)
-                c.drawText("${bands[i].roundToInt()}", x, 10 * d, label)
+                c.drawText(if (f >= 1000) "${(f / 1000f).toString().removeSuffix(".0")}k" else "$f", xs[i], height - 5 * d, label)
+                c.drawText("${bands[i].roundToInt()}", xs[i], 10 * d, label)
             }
         }
 
@@ -161,6 +201,8 @@ object SoundStudio {
             parent.requestDisallowInterceptTouchEvent(true)
             val i = (e.x / (width / bands.size.toFloat())).toInt().coerceIn(0, bands.size - 1)
             bands[i] = (((top + bottom()) / 2 - e.y) / ((bottom() - top) / 2) * 12f).coerceIn(-12f, 12f).roundToInt().toFloat()
+            grow = 1f
+            held = if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) -1 else i
             invalidate()
             if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) changed(bands)
             return true

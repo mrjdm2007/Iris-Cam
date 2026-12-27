@@ -6,6 +6,9 @@ import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
 import android.opengl.EGLDisplay
+import android.opengl.EGLExt
+import android.opengl.GLES30
+import android.util.Half
 import android.opengl.EGLSurface
 import android.opengl.GLES20
 import android.opengl.GLUtils
@@ -37,6 +40,7 @@ internal object PhotoGpuProcessor {
 
     private const val FRAGMENT_SHADER = """
         precision highp float;
+        precision highp sampler2D;
         varying vec2 vTexCoord;
         uniform sampler2D uSource;
         uniform sampler2D uMask;
@@ -59,6 +63,7 @@ internal object PhotoGpuProcessor {
         uniform float uBokehGlow;
         uniform int uUseMask;
         uniform int uRefined;
+        uniform float uDither;
 
 
         vec3 rgbToHsv(vec3 c) {
@@ -238,7 +243,7 @@ internal object PhotoGpuProcessor {
                 vec4 graded = vec4(dot(uM0, c), dot(uM1, c), dot(uM2, c), dot(uM3, c)) + uOffset;
                 float dn = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453)
                          + fract(sin(dot(gl_FragCoord.xy + 17.0, vec2(39.3468, 11.135))) * 24634.6345) - 1.0;
-                graded.rgb += dn / 255.0; // triangular dither: stops 8-bit banding in smooth gradients
+                graded.rgb += dn * uDither; // triangular dither: stops banding in smooth gradients
                 gl_FragColor = clamp(graded, 0.0, 1.0);
                 }
             }
@@ -443,9 +448,10 @@ internal object PhotoGpuProcessor {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, outputTexture[0])
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
+            val deep = Deep.isDeep(source)
             GLES20.glTexImage2D(
-                GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
-                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null
+                GLES20.GL_TEXTURE_2D, 0, if (deep) GLES30.GL_RGB10_A2 else GLES20.GL_RGBA, width, height, 0,
+                GLES20.GL_RGBA, if (deep) GLES30.GL_UNSIGNED_INT_2_10_10_10_REV else GLES20.GL_UNSIGNED_BYTE, null
             )
 
             val fb = IntArray(1)
@@ -463,6 +469,8 @@ internal object PhotoGpuProcessor {
 
             GLES20.glViewport(0, 0, width, height)
             GLES20.glUseProgram(program)
+            GLES20.glDisable(GLES20.GL_DITHER)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uDither"), 1f / if (deep) 1023f else 255f)
             bindSampler(program, "uSource", textures[0], 0)
             bindSampler(program, "uMask", textures[1], 1)
             bindSampler(program, "uBlur", blurTex, 2)
@@ -547,15 +555,17 @@ internal object PhotoGpuProcessor {
             }
 
             val bytes = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder())
-            GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, bytes)
+            GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA,
+                if (deep) GLES30.GL_UNSIGNED_INT_2_10_10_10_REV else GLES20.GL_UNSIGNED_BYTE, bytes)
             if (GLES20.glGetError() != GLES20.GL_NO_ERROR) {
                 GLES20.glDeleteTextures(1, outputTexture, 0)
                 return null
             }
 
-            val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val output = Deep.create(width, height, deep)
             bytes.rewind()
-            output.copyPixelsFromBuffer(bytes) // one bulk copy instead of 4 ByteBuffer.get() calls per pixel
+            if (deep) unpack1010102(bytes.asIntBuffer(), output)
+            else output.copyPixelsFromBuffer(bytes) // one bulk copy instead of 4 ByteBuffer.get() calls per pixel
             GLES20.glDeleteTextures(1, outputTexture, 0)
             return output
         } catch (_: Throwable) {
@@ -574,6 +584,33 @@ internal object PhotoGpuProcessor {
         }
     }
 
+    /** RGB10_A2 read-back to the RGBA_F16 output, in bands. */
+    private fun unpack1010102(packed: java.nio.IntBuffer, out: Bitmap) {
+        val w = out.width
+        val table = ShortArray(1024) { Half.toHalf(it / 1023f) }
+        val one = Half.toHalf(1f)
+        val row = IntArray(w)
+        var y = 0
+        while (y < out.height) {
+            val n = minOf(64, out.height - y)
+            val half = ShortArray(w * n * 4)
+            for (r in 0 until n) {
+                packed.position((y + r) * w)
+                packed.get(row)
+                for (x in 0 until w) {
+                    val p = row[x]
+                    val o = (r * w + x) * 4
+                    half[o] = table[p and 1023]
+                    half[o + 1] = table[(p ushr 10) and 1023]
+                    half[o + 2] = table[(p ushr 20) and 1023]
+                    half[o + 3] = one
+                }
+            }
+            Deep.writeHalfRows(out, y, n, half)
+            y += n
+        }
+    }
+
     // One EGL context + compiled program is kept for all still-photo passes (it used to be rebuilt for every pass).
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
@@ -588,7 +625,7 @@ internal object PhotoGpuProcessor {
             val versions = IntArray(2)
             if (!EGL14.eglInitialize(d, versions, 0, versions, 1)) return false
             val configAttributes = intArrayOf(
-                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
                 EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8,
                 EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
                 EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
@@ -597,7 +634,7 @@ internal object PhotoGpuProcessor {
             val configs = arrayOfNulls<EGLConfig>(1)
             val configCount = IntArray(1)
             if (!EGL14.eglChooseConfig(d, configAttributes, 0, configs, 0, 1, configCount, 0) || configCount[0] == 0) return false
-            val ctx = EGL14.eglCreateContext(d, configs[0], EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0)
+            val ctx = EGL14.eglCreateContext(d, configs[0], EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
             val surf = EGL14.eglCreatePbufferSurface(d, configs[0], intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0)
             eglDisplay = d; eglContext = ctx; eglSurface = surf
             if (ctx == EGL14.EGL_NO_CONTEXT || surf == EGL14.EGL_NO_SURFACE) { destroyGl(); return false }

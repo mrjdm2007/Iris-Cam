@@ -36,7 +36,7 @@ object Look {
     /** Returns [src] untouched when no look is wanted, otherwise a new bitmap with the look applied. */
     fun apply(src: Bitmap, bw: Boolean, photoLook: Int = 0, blue: Boolean = false): Bitmap {
         if (bw) {
-            val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+            val out = Deep.like(src)
             val p = Paint(Paint.FILTER_BITMAP_FLAG)
             p.colorFilter = bwFilter()
             Canvas(out).drawBitmap(src, 0f, 0f, p)
@@ -45,7 +45,7 @@ object Look {
         if (blue) {
             // Cool cinematic blue grade: gently cools shadows and midtones without
             // crushing the image or applying a fake depth/subject mask.
-            val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+            val out = Deep.like(src)
             val matrix = ColorMatrix(floatArrayOf(
                 0.88f, 0.04f, 0.02f, 0f, -2f,
                 0.02f, 0.94f, 0.04f, 0f, 1f,
@@ -58,7 +58,7 @@ object Look {
             return out
         }
         if (photoLook == 1) {
-            val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+            val out = Deep.like(src)
             val saturation = ColorMatrix().apply { setSaturation(1.08f) }
             val warm = ColorMatrix(floatArrayOf(
                 1.02f, 0f, 0f, 0f, 12f,
@@ -80,7 +80,7 @@ object Look {
             val smallW = (w / 8).coerceAtLeast(1)
             val smallH = (h / 8).coerceAtLeast(1)
             val low = Bitmap.createScaledBitmap(src, smallW, smallH, true)
-            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val out = Deep.like(src, w, h)
             val canvas = Canvas(out)
             canvas.drawBitmap(src, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
             canvas.drawBitmap(low, null, android.graphics.Rect(0, 0, w, h), Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = 34 })
@@ -110,7 +110,7 @@ object Look {
             pixels[i] = (gate shl 24) or (r shl 16) or (g shl 8) or b
         }
         low.setPixels(pixels, 0, sw, 0, 0, sw, sh)
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val out = Deep.like(src, w, h)
         val canvas = Canvas(out)
         canvas.drawBitmap(src, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
         val bloomPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
@@ -306,7 +306,7 @@ object Look {
     fun applyGain(src: Bitmap, gain: Float): Bitmap {
         if (kotlin.math.abs(gain - 1f) < 0.01f) return src
         val m = ColorMatrix(floatArrayOf(gain, 0f, 0f, 0f, 0f, 0f, gain, 0f, 0f, 0f, 0f, 0f, gain, 0f, 0f, 0f, 0f, 0f, 1f, 0f))
-        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        val out = Deep.like(src)
         Canvas(out).drawBitmap(src, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(m) })
         return out
     }
@@ -317,7 +317,7 @@ object Look {
     fun applyRgb(src: Bitmap, red: Int, green: Int, blue: Int): Bitmap {
         if (red == 100 && green == 100 && blue == 100) return src
         val matrix = withRgb(ColorMatrix(), red, green, blue)
-        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        val out = Deep.like(src)
         Canvas(out).drawBitmap(src, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG).apply {
             colorFilter = ColorMatrixColorFilter(matrix)
         })
@@ -336,7 +336,7 @@ object Look {
         val matrix = intensityMatrix(id, intensity)
         if (id != 16) {
             val graded = PhotoGpuProcessor.applyColorMatrix(src, matrix.array) ?: run {
-                Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888).also { bitmap ->
+                Deep.like(src).also { bitmap ->
                     Canvas(bitmap).drawBitmap(src, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG).apply {
                         colorFilter = ColorMatrixColorFilter(matrix)
                     })
@@ -350,7 +350,7 @@ object Look {
                 val sw = (base.width / 10).coerceAtLeast(1)
                 val sh = (base.height / 10).coerceAtLeast(1)
                 val low = Bitmap.createScaledBitmap(base, sw, sh, true)
-                val out = Bitmap.createBitmap(base.width, base.height, Bitmap.Config.ARGB_8888)
+                val out = Deep.like(base)
                 val c = Canvas(out)
                 c.drawBitmap(base, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
                 c.drawBitmap(low, null, android.graphics.Rect(0, 0, base.width, base.height),
@@ -372,7 +372,7 @@ object Look {
                     px[i] = (alpha shl 24) or (v shl 16) or (v shl 8) or v
                 }
                 noise.setPixels(px, 0, sw, 0, 0, sw, sh)
-                val out = Bitmap.createBitmap(base.width, base.height, Bitmap.Config.ARGB_8888)
+                val out = Deep.like(base)
                 val c = Canvas(out)
                 c.drawBitmap(base, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
                 c.drawBitmap(noise, null, android.graphics.Rect(0, 0, base.width, base.height),
@@ -401,7 +401,7 @@ object Look {
                         bestRow = y
                     }
                 }
-                val out = Bitmap.createBitmap(base.width, base.height, Bitmap.Config.ARGB_8888)
+                val out = Deep.like(base)
                 val canvas = Canvas(out)
                 canvas.drawBitmap(base, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
                 if (bestRow >= 0 && bestLuma > 170) {

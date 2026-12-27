@@ -58,13 +58,13 @@ class SensorProbeActivity : Activity() {
         // Survives rotation, so turning the phone never rescans the cameras.
         @Volatile private var cache: Scan? = null
 
-        private const val BG = 0xFF0F0D13.toInt()
-        private const val CARD = 0xFF1C1A22.toInt()
-        private const val TILE = 0xFF26232C.toInt()
-        private const val STROKE = 0xFF2F2C36.toInt()
-        private const val ACCENT = 0xFFD0BCFF.toInt()
-        private const val TEXT = 0xFFE6E0E9.toInt()
-        private const val MUTED = 0xFF9A94A3.toInt()
+        private val BG get() = Ui.BG
+        val CARD get() = Ui.CARD
+        val TILE get() = Ui.TILE
+        private val STROKE get() = Ui.STROKE
+        val ACCENT get() = Ui.ACCENT
+        private const val TEXT = 0xFFECECEC.toInt()
+        val MUTED get() = Ui.MUTED
         private const val GOOD = 0xFF7BD88F.toInt()
         private const val WARN = 0xFFF2B866.toInt()
     }
@@ -184,7 +184,7 @@ class SensorProbeActivity : Activity() {
         names.addView(text(l.name, 17f, TEXT, bold = true))
         names.addView(text("Camera ID ${l.id}${if (l.logical) " · switches between lenses" else ""}", 12f, MUTED).apply { setPadding(0, px(2), 0, 0) })
         head.addView(names, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        head.addView(text(l.role.uppercase(), 10.5f, 0xFF381E72.toInt(), bold = true, spacing = 0.1f).apply {
+        head.addView(text(l.role.uppercase(), 10.5f, Ui.ON_ACCENT, bold = true, spacing = 0.1f).apply {
             setPadding(px(10), px(5), px(10), px(5))
             background = rounded(ACCENT, 12f)
         })
@@ -256,7 +256,7 @@ class SensorProbeActivity : Activity() {
         l.weaknesses.forEach { w ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, px(10), 0, 0) }
             row.addView(text("•", 14f, WARN).apply { setPadding(px(2), 0, px(10), 0) })
-            row.addView(text(w, 13.5f, 0xFFCFC9D6.toInt(), lineSpacing = 1.35f),
+            row.addView(text(w, 13.5f, 0xFFCCCCCE.toInt(), lineSpacing = 1.35f),
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             card.addView(row)
         }

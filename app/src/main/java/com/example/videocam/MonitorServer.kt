@@ -15,22 +15,37 @@ import java.util.concurrent.Executors
  * Small web server for the Wi-Fi monitor. Serves the monitor page, a live MJPEG picture, live audio (WebSocket)
  * and a few remote-control commands. Everything needs the PIN.
  */
-class MonitorServer(private val host: Host, val pin: String) {
+class MonitorServer(private val host: Host, val pin: String, private val tls: javax.net.ssl.SSLContext, private val seats: Int) {
+    private val viewers = HashMap<String, Long>()
+
+    @Synchronized
+    private fun seat(who: String): Boolean {
+        val now = System.currentTimeMillis()
+        viewers.values.removeAll { now - it > 6000 }
+        if (who !in viewers && viewers.size >= seats) return false
+        viewers[who] = now
+        return true
+    }
+
     @Volatile var h264: WebH264? = null
 
     interface Host {
         fun page(): ByteArray
         fun asset(name: String): ByteArray?
         fun stateJson(): String
+        fun clips(): ByteArray
+        fun clip(id: Long): Pair<Long, InputStream>?
         fun command(name: String, arg: String): String
         fun clientsChanged(video: Int, audio: Int)
     }
 
     companion object {
         const val PORT = 8080
+        const val SHORT_PORT = 8081
     }
 
     private var ss: ServerSocket? = null
+    private var short: ServerSocket? = null
     @Volatile
     private var pool = Executors.newCachedThreadPool()
     private val frameLock = Object()
@@ -63,7 +78,8 @@ class MonitorServer(private val host: Host, val pin: String) {
         // reuse and retry a few times before giving up.
         for (attempt in 0 until 4) {
             try {
-                val sock = ServerSocket()
+                val sock = tls.serverSocketFactory.createServerSocket() as javax.net.ssl.SSLServerSocket
+                sock.enabledProtocols = arrayOf("TLSv1.2") // the keystore key is reliable with this on all phones
                 sock.reuseAddress = true
                 sock.bind(java.net.InetSocketAddress(bindAddress, PORT), 50)
                 ss = sock
@@ -78,6 +94,30 @@ class MonitorServer(private val host: Host, val pin: String) {
         }
         val s = ss ?: return false
         running = true
+        // plain-HTTP helper: typing "ip:8081" on a laptop lands on the secure page
+        runCatching {
+            val plain = ServerSocket()
+            plain.reuseAddress = true
+            plain.bind(java.net.InetSocketAddress(bindAddress, SHORT_PORT), 8)
+            short = plain
+            Thread {
+                while (running) runCatching {
+                    plain.accept().use { c ->
+                        c.soTimeout = 2000
+                        val input = c.getInputStream().bufferedReader()
+                        input.readLine()
+                        var host = ""
+                        while (true) {
+                            val line = input.readLine() ?: break
+                            if (line.isEmpty()) break
+                            if (line.startsWith("Host:", true)) host = line.substring(5).trim().substringBefore(':')
+                        }
+                        if (host.isEmpty()) host = c.localAddress.hostAddress ?: ""
+                        c.getOutputStream().write("HTTP/1.1 302 Found\r\nLocation: https://$host:$port/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                    }
+                }
+            }.start()
+        }
         executor.execute {
             while (running) {
                 try {
@@ -97,6 +137,7 @@ class MonitorServer(private val host: Host, val pin: String) {
         h264?.close()
         try {
             ss?.close()
+            runCatching { short?.close() }
         } catch (_: Exception) {
         }
         ss = null
@@ -116,7 +157,7 @@ class MonitorServer(private val host: Host, val pin: String) {
 
     fun pushAudio(buf: ByteArray, n: Int) {
         if (audioClients.isEmpty()) return
-        val data = buf.copyOf(n)
+        val data = Adpcm.encode(buf, n) // 24 kHz, a quarter of a byte per sample
         for (c in audioClients) c.send(data)
     }
 
@@ -161,12 +202,29 @@ class MonitorServer(private val host: Host, val pin: String) {
         return Request(parts[0], path, query, headers)
     }
 
-    private fun respond(out: OutputStream, code: Int, type: String, body: ByteArray) {
+    private fun respond(out: OutputStream, code: Int, type: String, body: ByteArray, keep: Boolean = false, gzip: Boolean = false) {
         val head = "HTTP/1.1 $code ${if (code == 200) "OK" else "Error"}\r\nContent-Type: $type\r\n" +
-            "Content-Length: ${body.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+            "Content-Length: ${body.size}\r\nCache-Control: no-store\r\n${if (gzip) "Content-Encoding: gzip\r\n" else ""}Connection: ${if (keep) "keep-alive" else "close"}\r\n\r\n"
         out.write(head.toByteArray())
         out.write(body)
         out.flush()
+    }
+
+    private class Guesses { var wrong = 0; var last = ""; var lockedUntil = 0L }
+    private val guesses = HashMap<String, Guesses>()
+
+    /** 200 to let in, 401 for a wrong PIN, 429 after five wrong guesses from the same device. */
+    @Synchronized
+    fun admit(given: String, who: String = ""): Int {
+        val now = System.currentTimeMillis()
+        val g = guesses.getOrPut(who) { Guesses() }
+        if (now < g.lockedUntil) return 429
+        if (given == pin) { g.wrong = 0; return 200 }
+        if (given.isNotEmpty() && given != g.last) {
+            g.last = given
+            if (++g.wrong >= 5) { g.wrong = 0; g.lockedUntil = now + 60_000; return 429 }
+        }
+        return 401
     }
 
     private fun handle(sock: Socket) {
@@ -175,9 +233,28 @@ class MonitorServer(private val host: Host, val pin: String) {
             sock.soTimeout = 15000
             val input = BufferedInputStream(sock.getInputStream())
             val out = sock.getOutputStream()
-            val req = readRequest(input) ?: return
+            var req = readRequest(input) ?: return
+            // status and commands share one connection, so an action costs no new https handshake
+            while (req.path == "/state" || req.path == "/cmd") {
+                val code = admit(req.query["pin"] ?: "", sock.inetAddress.hostAddress ?: "")
+                if (code != 200) { respond(out, code, "text/plain", "PIN needed".toByteArray()); return }
+                if (!seat(sock.inetAddress.hostAddress ?: "")) { respond(out, 403, "text/plain", "Monitor seats are full".toByteArray()); return }
+                if (req.path == "/state") respond(out, 200, "application/json", host.stateJson().toByteArray(), keep = true)
+                else respond(out, 200, "text/plain", host.command(req.query["c"] ?: "", req.query["a"] ?: "").toByteArray(), keep = true)
+                req = readRequest(input) ?: return
+            }
+            if (req.path != "/" && req.path != "/index.html" && req.path != "/lighting") {
+                val code = admit(req.query["pin"] ?: "", sock.inetAddress.hostAddress ?: "")
+                if (code != 200) { respond(out, code, "text/plain", "PIN needed".toByteArray()); return }
+                if (!seat(sock.inetAddress.hostAddress ?: "")) { respond(out, 403, "text/plain", "Monitor seats are full".toByteArray()); return }
+            }
             when (req.path) {
-                "/", "/index.html" -> respond(out, 200, "text/html; charset=utf-8", host.page())
+                "/", "/index.html" -> {
+                    val zip = req.headers["accept-encoding"]?.contains("gzip") == true
+                    val page = Themes.web(host.page())
+                    val body = if (!zip) page else java.io.ByteArrayOutputStream().also { o -> java.util.zip.GZIPOutputStream(o).use { it.write(page) } }.toByteArray()
+                    respond(out, 200, "text/html; charset=utf-8", body, gzip = zip)
+                }
                 "/lighting" -> {
                     val name = "lighting/" + (req.query["f"] ?: "")
                     val data = host.asset(name)
@@ -196,6 +273,15 @@ class MonitorServer(private val host: Host, val pin: String) {
                 "/h264" -> {
                     sock.soTimeout = 0
                     req.headers["sec-websocket-key"]?.let { h264?.serve(sock, it, out) }
+                }
+                "/clips" -> respond(out, 200, "application/json", host.clips())
+                "/clip" -> {
+                    sock.soTimeout = 0
+                    sendClip(req, out)
+                }
+                "/events" -> {
+                    sock.soTimeout = 0
+                    req.headers["sec-websocket-key"]?.let { events(sock, it, out) }
                 }
                 "/ws" -> {
                     sock.soTimeout = 0
@@ -277,6 +363,46 @@ class MonitorServer(private val host: Host, val pin: String) {
                 sock.close()
             } catch (_: Exception) {
             }
+        }
+    }
+
+    /** Sends a clip, or the part of it the video player asks for. */
+    private fun sendClip(req: Request, out: OutputStream) {
+        val (size, input) = req.query["id"]?.toLongOrNull()?.let { host.clip(it) } ?: return respond(out, 404, "text/plain", "Not found".toByteArray())
+        input.use {
+            val range = req.headers["range"]?.removePrefix("bytes=")?.split('-')
+            val start = (range?.getOrNull(0)?.toLongOrNull() ?: 0L).coerceIn(0L, maxOf(0L, size - 1))
+            val end = (range?.getOrNull(1)?.toLongOrNull() ?: (size - 1)).coerceIn(start, maxOf(start, size - 1))
+            var skip = start
+            while (skip > 0) { val n = it.skip(skip); if (n <= 0) return; skip -= n }
+            val status = if (range == null) "200 OK" else "206 Partial Content\r\nContent-Range: bytes $start-$end/$size"
+            out.write("HTTP/1.1 $status\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Length: ${end - start + 1}\r\nConnection: close\r\n\r\n".toByteArray())
+            var left = end - start + 1
+            val buf = ByteArray(64 * 1024)
+            while (left > 0 && running) {
+                val n = it.read(buf, 0, minOf(left, buf.size.toLong()).toInt())
+                if (n < 0) break
+                out.write(buf, 0, n)
+                left -= n
+            }
+            out.flush()
+        }
+    }
+
+    /** Pushes the camera state to one browser, so it doesn't have to keep asking. */
+    private fun events(sock: Socket, key: String, out: OutputStream) {
+        val acc = android.util.Base64.encodeToString(MessageDigest.getInstance("SHA-1").digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray()), android.util.Base64.NO_WRAP)
+        out.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $acc\r\n\r\n".toByteArray())
+        val data = java.io.DataOutputStream(out.buffered())
+        while (running && seat(sock.inetAddress.hostAddress ?: "")) {
+            val body = host.stateJson().toByteArray()
+            data.write(0x81)
+            if (body.size < 126) data.write(body.size)
+            else if (body.size < 65536) { data.write(126); data.writeShort(body.size) }
+            else { data.write(127); data.writeLong(body.size.toLong()) }
+            data.write(body)
+            data.flush()
+            Thread.sleep(350)
         }
     }
 

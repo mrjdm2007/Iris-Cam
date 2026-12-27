@@ -34,7 +34,7 @@ class VerticalSlider(ctx: Context) : View(ctx) {
         textAlign = Paint.Align.CENTER
     }
     private val markPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFFFB300.toInt()
+        color = Ui.ACCENT
         strokeWidth = 2.5f * density
         textSize = 13f * density
         textAlign = Paint.Align.RIGHT
@@ -106,7 +106,7 @@ class VerticalSlider(ctx: Context) : View(ctx) {
             canvas.drawText("B", cx - 17 * density, y - 4 * density, markPaint)
         }
 
-        thumb.color = if (isEnabled) 0xFFFFB300.toInt() else 0xFF777777.toInt()
+        thumb.color = if (isEnabled) Ui.ACCENT else 0xFF777777.toInt()
         canvas.drawCircle(cx, yFor(fraction), 18 * density, thumb)
         if (isEnabled) canvas.drawText(distanceText(fraction), cx, yFor(fraction) + 3.5f * density, thumbText)
     }

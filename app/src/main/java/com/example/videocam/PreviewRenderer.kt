@@ -342,10 +342,10 @@ class PreviewRenderer(
             "float m=1.0;if(uPortraitPeak>0.5){m=texture2D(uMask,vec2(vUp.x,1.0-vUp.y)).r;}" +
             "if(uPortraitPeak>0.5){" +
             // portrait video: sharp edges only where the picture stays unblurred, plus a line along the cut-out edge
-            "if(mag>uPeak&&m>0.5){outc=mix(outc,vec3(1.0,0.09,0.27),0.92);}" +
+            "if(mag>uPeak&&m>0.5){outc=mix(outc,vec3(${(Ui.TERTIARY shr 16 and 255) / 255f},${(Ui.TERTIARY shr 8 and 255) / 255f},${(Ui.TERTIARY and 255) / 255f}),0.92);}" +
             "float band=1.0-smoothstep(0.0,0.10,abs(m-0.5));" +
             "outc=mix(outc,vec3(1.0,0.85,0.2),0.85*band);" +
-            "}else if(mag>uPeak){outc=mix(outc,vec3(1.0,0.09,0.27),0.92);}}" +
+            "}else if(mag>uPeak){outc=mix(outc,vec3(${(Ui.TERTIARY shr 16 and 255) / 255f},${(Ui.TERTIARY shr 8 and 255) / 255f},${(Ui.TERTIARY and 255) / 255f}),0.92);}}" +
             "gl_FragColor=vec4(outc,1.0);}"
         program = link(compile(GLES20.GL_VERTEX_SHADER, vs), compile(GLES20.GL_FRAGMENT_SHADER, fs))
         uTex = GLES20.glGetUniformLocation(program, "uTex")

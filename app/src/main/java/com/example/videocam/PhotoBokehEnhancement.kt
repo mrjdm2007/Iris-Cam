@@ -45,7 +45,7 @@ object PhotoBokehEnhancement {
                 mw = pre.w
                 mh = pre.h
             } else {
-                val result = Tasks.await(segmenter.process(InputImage.fromBitmap(small, 0)), 60, TimeUnit.SECONDS)
+                val result = Tasks.await(segmenter.process(InputImage.fromBitmap(Deep.to8(small), 0)), 60, TimeUnit.SECONDS)
                 val buffer = result.foregroundConfidenceMask?.duplicate() ?: return null
                 mask = FloatArray(w * h)
                 if (buffer.remaining() < mask.size) return null
@@ -139,7 +139,7 @@ object PhotoBokehEnhancement {
                     fill.maskFilter = null
                 }
                 val composite = PhotoGpuProcessor.compositeOverlay(source, overlay)
-                    ?: source.copy(Bitmap.Config.ARGB_8888, true).also {
+                    ?: Deep.copy(source).also {
                         Canvas(it).drawBitmap(overlay, null, android.graphics.Rect(0, 0, source.width, source.height), Paint(Paint.FILTER_BITMAP_FLAG))
                     }
                 overlay.recycle()

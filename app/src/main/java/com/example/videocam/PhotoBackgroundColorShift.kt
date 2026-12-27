@@ -48,7 +48,7 @@ object PhotoBackgroundColorShift {
                 mask = pre.mask
             } else {
                 val result = Tasks.await(
-                    segmenter.process(InputImage.fromBitmap(segBitmap, 0)),
+                    segmenter.process(InputImage.fromBitmap(Deep.to8(segBitmap), 0)),
                     60,
                     TimeUnit.SECONDS
                 )
@@ -72,6 +72,7 @@ object PhotoBackgroundColorShift {
                 if (gpu != null) return gpu
             }
 
+            if (Deep.isDeep(source)) return null // the CPU path is 8-bit only
             val width = source.width
             val height = source.height
             val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)

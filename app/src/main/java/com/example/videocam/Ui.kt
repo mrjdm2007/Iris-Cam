@@ -23,16 +23,18 @@ import kotlin.math.roundToInt
  * section labels, one lilac accent. Spacing and sizes live here so screens never drift apart.
  */
 object Ui {
-    const val BG = 0xFF0F0D13.toInt()
-    const val BAR = 0xFF15131A.toInt()
-    const val CARD = 0xFF1C1A22.toInt()
-    const val TILE = 0xFF26232C.toInt()
-    const val STROKE = 0xFF2F2C36.toInt()
-    const val ACCENT = 0xFFD0BCFF.toInt()
-    const val ON_ACCENT = 0xFF381E72.toInt()
-    const val TEXT = 0xFFE6E0E9.toInt()
-    const val BODY = 0xFFCFC9D6.toInt()
-    const val MUTED = 0xFF9A94A3.toInt()
+    var BG = 0xFF0B0B0C.toInt()
+    var BAR = 0xFF111112.toInt()
+    var CARD = 0xFF161618.toInt()
+    var TILE = 0xFF222225.toInt()
+    var STROKE = 0xFF2C2C2F.toInt()
+    var ACCENT = 0xFFF2B445.toInt()
+    var ON_ACCENT = 0xFF1B1300.toInt()
+    const val TEXT = 0xFFECECEC.toInt()
+    const val BODY = 0xFFCCCCCE.toInt()
+    var MUTED = 0xFF929296.toInt()
+    var TERTIARY = 0xFFE06D53.toInt()
+    var REC = 0xFFE53935.toInt()
     const val GOOD = 0xFF7BD88F.toInt()
     const val WARN = 0xFFF2B866.toInt()
 
@@ -43,13 +45,13 @@ object Ui {
 
     fun rounded(c: Context, fill: Int, radiusDp: Float, stroke: Int? = null) = GradientDrawable().apply {
         setColor(fill)
-        cornerRadius = radiusDp * c.resources.displayMetrics.density
+        cornerRadius = Themes.radius * (if (radiusDp in 14f..30f) 12f else radiusDp) * c.resources.displayMetrics.density
         if (stroke != null) setStroke(dp(c, 1), stroke)
     }
 
     /** A rounded surface with a touch ripple. */
     fun surface(c: Context, fill: Int, radiusDp: Float, stroke: Int? = null) =
-        RippleDrawable(ColorStateList.valueOf(0x33D0BCFF), rounded(c, fill, radiusDp, stroke), null)
+        RippleDrawable(ColorStateList.valueOf(ACCENT and 0x00FFFFFF or 0x33000000), rounded(c, fill, radiusDp, stroke), null)
 
     fun text(
         c: Context, t: String, sp: Float, color: Int,
@@ -58,7 +60,7 @@ object Ui {
         text = t
         textSize = sp
         setTextColor(color)
-        if (bold) typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        typeface = Typeface.create(Themes.family, if (bold) Typeface.BOLD else Typeface.NORMAL)
         if (spacing != 0f) letterSpacing = spacing
         if (lineSpacing != 1f) setLineSpacing(0f, lineSpacing)
         includeFontPadding = false
@@ -157,6 +159,13 @@ object Ui {
         }
         activity.setContentView(root)
         root.requestApplyInsets()
+        content.post { // cards rise in one after another
+            for (i in 0 until minOf(content.childCount, 8)) content.getChildAt(i).apply {
+                alpha = 0f
+                translationY = dp(c, 18).toFloat()
+                animate().alpha(1f).translationY(0f).setStartDelay(i * 35L).setDuration((240 * Themes.speed).toLong()).start()
+            }
+        }
         return Frame(root, sub, content, scroll)
     }
 
@@ -175,7 +184,7 @@ object Ui {
      * Subtle press animation: the control sinks to 94% while a finger is on it and springs back with a tiny overshoot.
      * Uses a state-list animator, so it never touches the control's own click / long-press / drag handling.
      */
-    fun pressFx(v: View, depth: Float = 0.94f) {
+    fun pressFx(v: View, depth: Float = 0.96f) {
         fun anim(scale: Float, ms: Long, ip: android.view.animation.Interpolator) = android.animation.AnimatorSet().apply {
             playTogether(
                 android.animation.ObjectAnimator.ofFloat(v, View.SCALE_X, scale),
@@ -186,7 +195,7 @@ object Ui {
         }
         val sla = android.animation.StateListAnimator()
         sla.addState(intArrayOf(android.R.attr.state_pressed), anim(depth, 90, android.view.animation.DecelerateInterpolator()))
-        sla.addState(intArrayOf(), anim(1f, 170, android.view.animation.OvershootInterpolator(2.2f)))
+        sla.addState(intArrayOf(), anim(1f, 170, android.view.animation.DecelerateInterpolator(2f)))
         v.stateListAnimator = sla
     }
 
@@ -202,12 +211,21 @@ object Ui {
         }
     }
 
+    /** A page or panel's content settles into place: one short, quiet fade and lift. */
+    fun enter(root: View) {
+        if (root.alpha < 1f || Themes.speed == 0f) return
+        root.alpha = 0f
+        root.translationY = root.resources.displayMetrics.density * 8f
+        root.animate().alpha(1f).translationY(0f).setStartDelay(40L).setDuration(240)
+            .setInterpolator(android.view.animation.DecelerateInterpolator(2f)).start()
+    }
+
     // ---------- dialogs ----------
 
     /** Panels and pages on screen now; anything opened on top of one gets a BACK button. */
     var openPanels = 0
         private set
-    const val BACK_BLUE = 0xFF8AB4F8.toInt()
+    val BACK_BLUE get() = Ui.ACCENT
 
     /** Counts [dialog] as open until its window goes away. Call once, after show(). */
     fun track(dialog: android.app.Dialog) {
@@ -244,6 +262,12 @@ object Ui {
     /** Places a shown dialog as a side sheet (landscape) or bottom sheet (portrait); a tap outside closes it. */
     fun sheet(dialog: android.app.Dialog) {
         val w = dialog.window ?: return
+        w.decorView.post {
+            fun list(v: android.view.View): ViewGroup? = if (v is android.widget.ScrollView) v.getChildAt(0) as? ViewGroup
+                else (v as? ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { list(g.getChildAt(it)) } }
+            val found = list(w.decorView)
+            if (found != null) Fx.stagger(found, 25) else w.decorView.findViewById<android.view.View>(android.R.id.content)?.let { enter(it) }
+        }
         val c = dialog.context
         val m = c.resources.displayMetrics
         val landscape = m.widthPixels > m.heightPixels
@@ -269,6 +293,7 @@ object Ui {
             }
         }
         track(dialog)
+        w.decorView.post { applyPressFx(w.decorView); w.findViewById<View>(android.R.id.content)?.let { enter(it) } }
     }
 
     /** A pick-one list in the app's style: one rounded row per choice. Replaces the plain system list dialog. */

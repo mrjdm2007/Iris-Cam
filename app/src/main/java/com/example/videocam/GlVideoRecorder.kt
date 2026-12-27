@@ -43,7 +43,8 @@ class GlVideoRecorder(
     private val nextOutput: () -> FileDescriptor?,
     /** Called after the previous file's muxer was stopped (finalize it) and the new one started. */
     private val onSplit: () -> Unit,
-    private val onError: (String) -> Unit
+    private val onError: (String) -> Unit,
+    private val tenBit: Boolean = false
 ) {
     private val lock = Object()
     private lateinit var vEnc: MediaCodec
@@ -114,6 +115,11 @@ class GlVideoRecorder(
         f.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
         f.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
         f.setInteger(MediaFormat.KEY_PRIORITY, 0) // realtime
+        if (tenBit) {
+            f.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10)
+            f.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT2020)
+            f.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_HLG)
+        }
         profileLevel?.let { (p, l) ->
             f.setInteger(MediaFormat.KEY_PROFILE, p)
             f.setInteger(MediaFormat.KEY_LEVEL, l)
@@ -121,6 +127,7 @@ class GlVideoRecorder(
         try {
             vEnc.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         } catch (e: Exception) {
+            if (tenBit) throw e // the bare retry below would silently record 8-bit
             // some encoders refuse an optional key: retry with the bare minimum
             try { vEnc.reset() } catch (_: Exception) {}
             val g = MediaFormat.createVideoFormat(mime, width, height)

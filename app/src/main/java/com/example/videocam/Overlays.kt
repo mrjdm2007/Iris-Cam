@@ -44,7 +44,7 @@ class AudioMeterView(ctx: Context) : View(ctx) {
             val isPeak = !on && peak >= frac - 3f && peak < frac + 100f / n
             val base = when {
                 frac > 88f -> 0xFFE53935.toInt()
-                frac > 70f -> 0xFFFFB300.toInt()
+                frac > 70f -> Ui.ACCENT
                 else -> 0xFF43A047.toInt()
             }
             seg.color = if (on) base else if (isPeak) base else Color.argb(70, 255, 255, 255)

@@ -71,7 +71,8 @@ object FilmFx {
     fun applyPhoto(src: Bitmap, id: Int): Bitmap {
         val gr = grain(id)
         if (gr <= 0f && !isFilm(id)) return src
-        val bmp = if (src.isMutable) src else src.copy(Bitmap.Config.ARGB_8888, true) ?: return src
+        val bmp = if (src.isMutable) src else Deep.copy(src)
+        val deep = Deep.isDeep(bmp)
         val w = bmp.width
         val h = bmp.height
         val cellSize = max(1, (max(w, h) / 1500f).toInt())
@@ -83,16 +84,18 @@ object FilmFx {
         Perf.parallelFor((h + band - 1) / band) { bi ->
             val y0 = bi * band
             val rows = min(band, h - y0)
-            val row = IntArray(w * rows)
-            bmp.getPixels(row, 0, w, 0, y0, w, rows)
+            // RGB floats of this band, from either precision
+            val row = IntArray(if (deep) 0 else w * rows)
+            val wide = if (deep) Deep.readRows(bmp, y0, rows) else FloatArray(0)
+            if (!deep) bmp.getPixels(row, 0, w, 0, y0, w, rows)
             for (idx in 0 until w * rows) {
                 val x = idx % w
                 val y = y0 + idx / w
                 val dy = (y - cy)
-                val p = row[idx]
-                var r = ((p shr 16) and 0xFF) / 255f
-                var g = ((p shr 8) and 0xFF) / 255f
-                var b = (p and 0xFF) / 255f
+                val p = if (deep) 0 else row[idx]
+                var r = if (deep) wide[idx * 4] else ((p shr 16) and 0xFF) / 255f
+                var g = if (deep) wide[idx * 4 + 1] else ((p shr 8) and 0xFF) / 255f
+                var b = if (deep) wide[idx * 4 + 2] else (p and 0xFF) / 255f
                 val l = 0.2126f * r + 0.7152f * g + 0.0722f * b
                 val gx = x / cellSize
                 val gy = y / cellSize
@@ -103,12 +106,15 @@ object FilmFx {
                 r = (r + (n + n2 * 0.5f) * wgt) * vig
                 g = (g + n * wgt) * vig
                 b = (b + (n - n2 * 0.5f) * wgt) * vig
-                row[idx] = (p and 0xFF000000.toInt()) or
+                if (deep) {
+                    wide[idx * 4] = r; wide[idx * 4 + 1] = g; wide[idx * 4 + 2] = b
+                } else row[idx] = (p and 0xFF000000.toInt()) or
                     ((r.coerceIn(0f, 1f) * 255f + 0.5f).toInt() shl 16) or
                     ((g.coerceIn(0f, 1f) * 255f + 0.5f).toInt() shl 8) or
                     (b.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
             }
-            synchronized(bmp) { bmp.setPixels(row, 0, w, 0, y0, w, rows) }
+            if (deep) Deep.writeRows(bmp, y0, rows, wide)
+            else synchronized(bmp) { bmp.setPixels(row, 0, w, 0, y0, w, rows) }
         }
         // a handful of dust specks, like a scanned negative
         val rnd = java.util.Random(seed.toLong())
@@ -120,6 +126,12 @@ object FilmFx {
             val rr = rad * (0.6f + rnd.nextFloat())
             val white = rnd.nextBoolean()
             val ir = rr.toInt() + 1
+            if (deep) {
+                val v = if (white) 235 else 12
+                android.graphics.Canvas(bmp).drawCircle(px.toFloat(), py.toFloat(), rr,
+                    android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.argb(115, v, v, v) })
+                continue
+            }
             for (yy in max(0, py - ir)..min(h - 1, py + ir)) for (xx in max(0, px - ir)..min(w - 1, px + ir)) {
                 val d = sqrt(((xx - px) * (xx - px) + (yy - py) * (yy - py)).toFloat())
                 if (d > rr) continue

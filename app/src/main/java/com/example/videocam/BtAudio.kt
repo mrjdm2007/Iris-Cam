@@ -58,6 +58,7 @@ object Adpcm {
 class BtPlayer {
     @Volatile var muted = false
     private var track: AudioTrack? = null
+    private var lastGaps = -1
 
     @Synchronized
     fun play(packet: ByteArray) {
@@ -66,9 +67,14 @@ class BtPlayer {
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
             .setAudioFormat(AudioFormat.Builder().setSampleRate(24_000).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
             .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-            .setBufferSizeInBytes(maxOf(AudioTrack.getMinBufferSize(24_000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT), 4800))
+            .setBufferSizeInBytes(maxOf(AudioTrack.getMinBufferSize(24_000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT), 12_000)) // 250 ms ceiling
             .build().also { track = it; it.play() }
         val pcm = Adpcm.decode(packet)
+        val gaps = t.underrunCount
+        if (gaps != lastGaps) { // ran dry: rebuild 80 ms of slack so Wi-Fi jitter doesn't chop the sound
+            lastGaps = gaps
+            t.write(ShortArray(1920), 0, 1920, AudioTrack.WRITE_NON_BLOCKING)
+        }
         t.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
     }
 
@@ -76,5 +82,6 @@ class BtPlayer {
     fun release() {
         runCatching { track?.release() }
         track = null
+        lastGaps = -1
     }
 }

@@ -57,7 +57,7 @@ class ZoomSlider(ctx: Context) : View(ctx) {
         textAlign = Paint.Align.CENTER
     }
     private val mark = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFFFB300.toInt()
+        color = Ui.ACCENT
         strokeWidth = 2.5f * d
         textSize = 10f * d
         textAlign = Paint.Align.CENTER
@@ -99,12 +99,12 @@ class ZoomSlider(ctx: Context) : View(ctx) {
         strokeCap = Paint.Cap.ROUND
     }
     private val wheelIcon = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFE5B84A.toInt()
+        color = Ui.ACCENT
         style = Paint.Style.STROKE
         strokeWidth = 2f * d
         strokeCap = Paint.Cap.ROUND
     }
-    private val wheelFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE5B84A.toInt() }
+    private val wheelFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.ACCENT }
 
     private val wheelLabel = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
@@ -132,13 +132,13 @@ class ZoomSlider(ctx: Context) : View(ctx) {
             val fade = (1f - Math.pow((Math.abs(x - xc) / half).toDouble(), 2.0).toFloat() * 0.7f).coerceIn(0.25f, 1f)
             val major = i % 3 == 0
             val len = if (major) h * 0.30f else h * 0.18f
-            wheelTick.color = if (major) 0xFFE5B84A.toInt() else 0xFFE8E4DA.toInt()
+            wheelTick.color = if (major) Ui.ACCENT else 0xFFE8E4DA.toInt()
             wheelTick.alpha = (255 * fade).toInt()
             c.drawLine(x, tickMid - len / 2f, x, tickMid + len / 2f, wheelTick)
             if (major) {
                 // EV number above every whole stop: -5 ... 0 ... +5
                 val n = i / 3
-                wheelLabel.color = 0xFFE5B84A.toInt()
+                wheelLabel.color = Ui.ACCENT
                 wheelLabel.alpha = (255 * fade).toInt()
                 c.drawText(if (n == 0) "0" else "%+d".format(n), x, labelY + wheelLabel.textSize * 0.35f, wheelLabel)
             }
@@ -156,9 +156,11 @@ class ZoomSlider(ctx: Context) : View(ctx) {
     private fun wheelSet(v: Float, snap: Boolean) {
         val nv = v.coerceIn(minZ, maxZ).let { if (snap) Math.round(it * 3f) / 3f else it }
         if (nv == zoom) return
+        val before = Math.round(zoom * 3f)
         zoom = nv
         invalidate()
-        onChange?.invoke(Math.round(nv * 3f) / 3f)
+        // the camera is only told when the value really changes, not on every touch move
+        if (snap || Math.round(nv * 3f) != before) onChange?.invoke(Math.round(nv * 3f) / 3f)
     }
 
     private fun wheelTouch(e: MotionEvent): Boolean {
@@ -167,6 +169,7 @@ class ZoomSlider(ctx: Context) : View(ctx) {
                 fling?.cancel()
                 onInteraction?.invoke()
                 parent?.requestDisallowInterceptTouchEvent(true)
+                requestUnbufferedDispatch(e) // touch moves arrive as they happen
                 lastX = e.x
                 vt?.recycle()
                 vt = VelocityTracker.obtain().also { it.addMovement(e) }
@@ -183,13 +186,13 @@ class ZoomSlider(ctx: Context) : View(ctx) {
                 val vx = vt?.xVelocity ?: 0f
                 vt?.recycle()
                 vt = null
-                val travel = -vx * 0.22f / wheelPerUnit() // value units the wheel coasts
+                val travel = -vx * 0.2f / wheelPerUnit() // value units the wheel coasts
                 val start = zoom
                 val target = (start + travel).coerceIn(minZ, maxZ)
                 fling?.cancel()
                 fling = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = if (Math.abs(travel) > 0.3f) 450L else 140L
-                    interpolator = DecelerateInterpolator(1.6f)
+                    duration = if (Math.abs(travel) > 0.3f) 600L else 140L
+                    interpolator = DecelerateInterpolator(1.5f) // starts at the finger's own speed
                     addUpdateListener { wheelSet(start + (target - start) * (it.animatedValue as Float), it.animatedFraction >= 1f) }
                     start()
                 }
@@ -226,7 +229,7 @@ class ZoomSlider(ctx: Context) : View(ctx) {
             c.drawLine(x, cy - 11 * d, x, cy + 11 * d, mark)
             c.drawText("B", x, h - 2 * d, mark)
         }
-        thumb.color = if (isEnabled) 0xFFFFB300.toInt() else 0xFF777777.toInt()
+        thumb.color = if (isEnabled) Ui.ACCENT else 0xFF777777.toInt()
         c.drawCircle(xFor(frac(zoom)), cy, 11 * d, thumb)
         if (isEnabled) {
             thumb.color = 0xFFFFF1CC.toInt()
