@@ -143,23 +143,26 @@ class GlVideoRecorder(
 
         if (needAudio) {
             val rate = 48_000
-            val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            val ar = AudioRecord.Builder()
-                .setAudioSource(audioSource)
-                .setAudioFormat(
-                    AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate)
-                        .setChannelMask(AudioFormat.CHANNEL_IN_MONO).build()
-                )
-                .setBufferSizeInBytes(maxOf(min * 4, 16384))
-                .build()
-            micDevice?.let { ar.setPreferredDevice(it) }
-            if (ar.state != AudioRecord.STATE_INITIALIZED) {
-                ar.release()
-                throw IllegalStateException("Microphone could not be opened")
-            }
+            fun open(count: Int): AudioRecord? = runCatching {
+                val mask = if (count == 2) AudioFormat.CHANNEL_IN_STEREO else AudioFormat.CHANNEL_IN_MONO
+                val min = AudioRecord.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT)
+                val ar = AudioRecord.Builder()
+                    .setAudioSource(audioSource)
+                    .setAudioFormat(
+                        AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate)
+                            .setChannelMask(mask).build()
+                    )
+                    .setBufferSizeInBytes(maxOf(min * 4, 16384))
+                    .build()
+                micDevice?.let { ar.setPreferredDevice(it) }
+                if (ar.state == AudioRecord.STATE_INITIALIZED) ar else { ar.release(); null }
+            }.getOrNull()
+            var ar: AudioRecord? = if (SoundStudio.stereo) open(2) else null
+            channels = if (ar != null) 2 else 1
+            if (ar == null) ar = open(1) ?: throw IllegalStateException("Microphone could not be opened")
             audio = ar
             val ae = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-            val af = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, 1)
+            val af = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, channels)
             af.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
             af.setInteger(MediaFormat.KEY_BIT_RATE, 256_000)
             af.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
@@ -331,6 +334,9 @@ class GlVideoRecorder(
         vDone = true
     }
 
+    private var channels = 1
+    private val dspRight by lazy { AudioDsp(48_000) }
+
     private fun audioLoop(ae: MediaCodec) {
         val ar = audio ?: return
         val info = MediaCodec.BufferInfo()
@@ -352,7 +358,7 @@ class GlVideoRecorder(
                             // first sample time on the monotonic clock, shared with the video frames
                             anchorNs = if (ar.getTimestamp(ts, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS)
                                 ts.nanoTime - ts.framePosition * 1_000_000_000L / rate
-                            else System.nanoTime() - maxOf(n, 0) / 2 * 1_000_000_000L / rate
+                            else System.nanoTime() - maxOf(n, 0) / (2 * channels) * 1_000_000_000L / rate
                         }
                         if (n > 0) {
                             val sb = ib.duplicate().order(java.nio.ByteOrder.nativeOrder()).asShortBuffer()
@@ -360,13 +366,21 @@ class GlVideoRecorder(
                             val count = n / 2
                             if (pcm.size < count) pcm = ShortArray(count)
                             sb.get(pcm, 0, count)
-                            dsp.process(SoundStudio.settings, pcm, count) // Sound Studio: EQ, gain, gate, peak ceiling
+                            // Sound Studio: EQ, gain, gate, peak ceiling
+                            if (channels == 1) dsp.process(SoundStudio.settings, pcm, count) else {
+                                // each side keeps its own filter memory
+                                val left = ShortArray(count / 2) { pcm[it * 2] }
+                                val right = ShortArray(count / 2) { pcm[it * 2 + 1] }
+                                dsp.process(SoundStudio.settings, left, left.size)
+                                dspRight.process(SoundStudio.settings, right, right.size)
+                                for (k in left.indices) { pcm[k * 2] = left[k]; pcm[k * 2 + 1] = right[k] }
+                            }
                             sb.clear()
                             sb.put(pcm, 0, count)
                             for (k in 0 until count) { val a = abs(pcm[k].toInt()); if (a > pk) pk = a }
                             if (pk > peak.get()) peak.set(pk)
                             val ptsUs = (anchorNs + frames * 1_000_000_000L / rate) / 1000L
-                            frames += n / 2
+                            frames += n / (2 * channels)
                             val last = stopRequested
                             ae.queueInputBuffer(ii, 0, n, ptsUs, if (last) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
                             if (last) eosSent = true

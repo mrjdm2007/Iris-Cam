@@ -1201,12 +1201,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {}
             })
         }, LinearLayout.LayoutParams(MATCH, WRAP))
-        box.addView(panelAction("Datamosh (live)", "Glitch the camera feed · main and selfie") {
-            if (cam.recording) toast("Stop recording first") else {
-                dlgRef[0]?.dismiss()
-                startActivity(android.content.Intent(this, DatamoshActivity::class.java))
-            }
-        }, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(0, dp(8), 0, 0) })
         val lensId = if (cfg.cameraId == "5") activeCalibrationLensId ?: "5" else cfg.cameraId
         val lensName = runCatching { cam.cameraLabel(lensId) }.getOrDefault(lensId)
         box.addView(TextView(this).apply {
@@ -1969,7 +1963,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         root.addView(lockText, lp(WRAP, WRAP, Gravity.TOP or Gravity.START, dp(14), dp(72), 0, 0))
 
         // ----- left tool strip -----
-        t2x = chip(if (quick14()) "1.4x" else "2x", { toggleMaster() }) {
+        t2x = chip(if (quick14()) "1.4x" else "2x") {
             cam.cancelZoomPull()
             if (quick14()) toggleQuick14() else cam.setZoom(if (cam.zoom >= 1.9f) 1f else 2f)
         }
@@ -3314,69 +3308,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun masterActive(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("master_active", false)
 
-    /** Master portrait: Teal and Orange LUT at 35%, portrait on (photo: + bokeh enhancement 80%), 1.4x zoom. Video: 1440p 30 fps with stabilization. */
-    private fun toggleMaster() {
-        if (!idle()) return
-        if (q14Active()) {
-            toast("Turn off 1.4x mode first")
-            return
-        }
-        if (masterActive()) {
-            restoreMasterCfg()
-            cam.masterOn = false
-            getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("master_active", false).apply()
-            cam.setZoom(1f)
-            store.save("last", cfg)
-            if (cfg.mode == 0) streamChanged() else applyLive()
-            refreshUi()
-            toast("Master portrait off")
-            return
-        }
-        Thread {
-            val ok = try {
-                if (CineLut.get(CineLut.CUSTOM_ID) != null && getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("master_lut", false)) true
-                else assets.open("Teal_and_Orange.cube").use { CineLut.importCube(it.readBytes().toString(Charsets.UTF_8)) }
-                    .also { if (it) getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("master_lut", true).apply() }
-            } catch (_: Throwable) {
-                false
-            }
-            runOnUiThread {
-                if (!ok) toast("Couldn't load the Teal and Orange LUT") else enableMaster()
-            }
-        }.start()
-    }
-
-    private fun enableMaster() {
-        val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
-        ui.edit()
-            .putInt("m_filter", cfg.filterId).putInt("m_vint", cfg.filterIntensity).putInt("m_pint", cfg.photoFilterIntensity)
-            .putBoolean("m_pp", cfg.portraitPhotoModeEnabled).putBoolean("m_bk", cfg.bokehEnhancementEnabled)
-            .putInt("m_bks", cfg.bokehStrength).putBoolean("m_pv", cfg.portraitVideo)
-            .putInt("m_w", cfg.width).putInt("m_h", cfg.height).putInt("m_outH", cfg.outH).putInt("m_fps", cfg.fps)
-            .putInt("m_stab", cfg.stab)
-            .putBoolean("master_active", true).apply()
-        cam.masterOn = true
-        cfg.filterId = CineLut.CUSTOM_ID
-        cfg.bw = false
-        cfg.filterIntensity = 35
-        cfg.photoFilterIntensity = 35
-        cfg.portraitPhotoModeEnabled = true
-        cfg.bokehEnhancementEnabled = true
-        cfg.bokehStrength = 80
-        cam.confirmAutoPortraitForFiveMinutes()
-        cfg.portraitVideo = true
-        cfg.portraitVideoSubject = false
-        selectVideoHeight(1440)
-        cfg.fps = 30
-        if (cfg.stab == 0) cfg.stab = 2
-        cfgDirty = true
-        store.save("last", cfg)
-        cam.setZoom(1.4f)
-        if (cfg.mode == 0) streamChanged() else applyLive()
-        refreshUi()
-        toast("Master portrait on")
-    }
-
     /** Settings as they were before Master portrait (settings only, no camera restart). */
     private fun restoreMasterCfg() {
         val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
@@ -3421,7 +3352,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         group.addView(manual)
         val eye = RadioButton(this).apply {
             id = View.generateViewId()
-            text = "Eye radial blur: tap the eye, no face detection or cutout"
+            text = "Eye radial blur: automatic, centred on the eye autofocus box"
             setTextColor(light)
         }
         if (!video) group.addView(eye)
@@ -3931,11 +3862,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    private fun masterItem(): Pair<String, () -> Unit> =
-        "Master portrait: ${if (masterActive()) "On" else "Off"}" to { toggleMaster() }
 
     private fun videoImageItems(): List<Pair<String, () -> Unit>> = listOf(
-        masterItem(),
         videoSaturationItem(),
         highlightItem(),
         sensorOutputItem(),
@@ -4010,10 +3938,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** Dedicated Looks category. Spatial effects are rendered into saved stills and recorded video; the live preview keeps its normal colour-matrix path. */
     private fun filterItems(): List<Pair<String, () -> Unit>> {
         val presets = listOf(
-            "Film Stocks · Kodak 2383" to 2,
-            "Film Stocks · Kodak 250D" to 3,
-            "Film Stocks · Kodak 500T" to 4,
-            "Film Stocks · Fuji Eterna" to 5,
+            "Film Stocks · Kodak 2383 (inspired)" to 2,
+            "Film Stocks · Kodak 250D (inspired)" to 3,
+            "Film Stocks · Kodak 500T (inspired)" to 4,
+            "Film Stocks · Fuji Eterna (inspired)" to 5,
             "Cinema · Teal & Orange" to 6,
             "Cinema · Bleach Bypass" to 7,
             "Cinema · Noir" to 9,
@@ -4257,7 +4185,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun photoImageItems(): List<Pair<String, () -> Unit>> = listOf(
-        masterItem(),
         highlightItem(),
         sensorOutputItem(),
         sensorSettingsItem(),
@@ -4438,9 +4365,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
             Menu.Section("Image processing", listOf("Edge enhancement", "Contrast by lens", "Chromatic", "Skin-tone", "Portrait photo model", "Auto LUT")),
             Menu.Section("Screen and controls", listOf("Appearance", "App UI", "Photo preview", "Video preview", "1.4x button", "Histogram", "Load readout", "Haptic")),
             Menu.Section("Privacy", listOf("Location tag")),
+            Menu.Section("About", listOf("Privacy policy", "Credits")),
             Menu.Section("Reset", listOf("Reset video", "Reset photo", "Reset everything"))
         ), fullScreen = true, searchable = true, closesMenu = { it.startsWith("App UI") || it.startsWith("Appearance") }) {
             settingsItems() + listOf<Pair<String, () -> Unit>>(
+                "Privacy policy" to { AboutPages.privacy(this) },
+                "Credits" to { AboutPages.credits(this) },
                 "Flash brightness: ${getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("flash_level", 100)}%" to {
                     val levels = listOf(50, 60, 70, 80, 90, 100)
                     choose("Brightness of the photo flash (needs phone support below 100%)", levels.map { "$it%" }) {
@@ -4517,7 +4447,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun showImageMenu() {
         Menu.show(this, "Image", listOf(
             Menu.Section("Noise reduction", listOf("Noise")),
-            Menu.Section("Colour and tone", listOf("Colours", "LUT with LOG", "Master", "Video saturation", "Contrast by lens")),
+            Menu.Section("Colour and tone", listOf("Colours", "LUT with LOG", "Video saturation", "Contrast by lens")),
             Menu.Section("Exposure", listOf("Shutter angle", "Highlight", "Anti-flicker", "Fast moving")),
             Menu.Section("Detail and stability", listOf("Stabilization", "Video stabilization", "Edge", "Chromatic")),
             Menu.Section("Sensor", listOf("Sensor")),
@@ -5332,7 +5262,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val mic = cam.mics().firstOrNull { it.id == cfg.micId }?.let { cam.micLabel(it) } ?: if (cfg.micId == NO_MIC) "None" else "Auto"
             listOf<Pair<String, () -> Unit>>(
                 "Audio input: $mic" to { pickMic() },
-                "Audio source: ${AUDIO[cfg.audioSource.coerceIn(0, 2)]}" to { pickAudio() }
+                "Audio source: ${AUDIO[cfg.audioSource.coerceIn(0, 2)]}" to { pickAudio() },
+                "Channels: ${if (SoundStudio.stereo) "Stereo" else "Mono"}" to {
+                    if (idle()) {
+                        SoundStudio.setStereo(this, !SoundStudio.stereo)
+                        tap?.stop()
+                        streamChanged()
+                        updateAudioTap()
+                        toast(if (SoundStudio.stereo) "Stereo recording on" else "Mono recording")
+                    }
+                }
             )
         }
     }
@@ -5699,7 +5638,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun fire() {
-        cam.eyeOnly = if (cfg.mode == 1 && cfg.portraitPhotoModeEnabled && portraitEye()) eyePoint.copyOf() else null
+        cam.eyeAuto = cfg.mode == 1 && cfg.portraitPhotoModeEnabled && portraitEye()
         if (cfg.mode != 1) cam.startRecording()
         else takePhotoWithSmartIso()
     }
@@ -5745,7 +5684,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val ny = (e.y - tv.top) / tv.height
         if (nx !in 0f..1f || ny !in 0f..1f) return
         cam.focusAt(nx, ny, lock)
-        if (portraitEye()) eyePoint = floatArrayOf(nx, ny)
         showFocusMark(e.x, e.y, lock)
     }
 
@@ -6060,7 +5998,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // Face / eye AF only while the focus slider is 40-90% from macro towards infinity (so none for macro or landscapes),
         // none while FOCUS LOCK holds the lens, and none in 1080p 60 portrait video.
         val noScan = !cam.faceAfGateOpen() || cam.afLocked || !hasWindowFocus() || (cfg.mode == 0 && (cam.portraitHeavy() || cam.superSteadyActive()))
-        if (!cfg.faceAf || cam.manualFocus || !tv.isAvailable || tv.width <= 0 || vertical || noScan) {
+        if ((!cfg.faceAf && !(cfg.mode == 1 && portraitEye())) || cam.manualFocus || !tv.isAvailable || tv.width <= 0 || vertical || noScan) {
             cam.mlFaceCount = 0
             eyeView.hide()
             eyeFilter.reset()
@@ -6122,6 +6060,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     // Face AF first (a big, steady target); once the eye has settled, a small box on the eye.
                     val (ex, ey) = eyeFilter.update(det.eyeX, det.eyeY, t)
                     eyeView.show(ex, ey)
+                    cam.noteEyeBox(ex, ey)
                     cam.noteEye(if (person) ex else -1f, ey) // eye radial blur is photo-only now (video recorder no longer blurs)
                     eyeStable = if (eyeFilter.speed() < 0.12f) eyeStable + 1 else 0
                     if (eyeStable >= 2) cam.setEyeFocus(ex, ey, maxOf(0.04f, det.faceW * 0.45f))
@@ -6131,6 +6070,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     // The eye radial blur still has a target: the eye line of a single steady face (a little above its centre).
                     if (det.faceCount == 1 && eyeFaceStreak >= 3 && personConfirm.push(det.faceCx, det.faceCy, det.faceW))
                         cam.noteEye(det.faceCx, (det.faceCy - det.faceW * 0.10f).coerceAtLeast(0f))
+                    if (det.faceCount >= 1) cam.noteEyeBox(det.faceCx, (det.faceCy - det.faceW * 0.10f).coerceAtLeast(0f))
                     eyeView.hide()
                     eyeFilter.reset()
                     eyeStable = 0

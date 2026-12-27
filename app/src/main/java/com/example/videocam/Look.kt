@@ -125,8 +125,8 @@ object Look {
 
     /** Stable filter IDs shared by the Filters menu, saved configuration and photo renderer. */
     val FILTER_NAMES = listOf(
-        "Natural", "Black and White", "Kodak 2383", "Kodak 250D", "Kodak 500T",
-        "Fuji Eterna", "Teal & Orange", "Bleach Bypass", "Vintage Fade", "Noir",
+        "Natural", "Black and White", "Kodak 2383 (inspired)", "Kodak 250D (inspired)", "Kodak 500T (inspired)",
+        "Fuji Eterna (inspired)", "Teal & Orange", "Bleach Bypass", "Vintage Fade", "Noir",
         "Leica Colour (inspired)", "Blue Cinematic", "Golden Hour", "Dream Glow",
         "Halation", "Soft Diffusion", "Film Grain", "Anamorphic Flare", "Zeiss Colours (inspired)",
         "Hasselblad Natural Colour (inspired)", "Hasselblad Portrait (inspired)", "Hasselblad Vivid (inspired)",
@@ -136,7 +136,7 @@ object Look {
         "Cinema Natural", "Cinema Rich", "Cinema Soft",
         "Vintage Film · Faded Rose", "Vintage Film · Teal Cross-Process", "Vintage Film · Sea Mist", "Vintage Film · Lavender Haze",
         "Infrared · False Colour", "Infrared · Black and White", "RAW Monochrome (photo, from the raw sensor data)",
-        "ARRI LogC3", "ARRI LogC4", "AgX"
+        "ARRI LogC3 (inspired)", "ARRI LogC4 (inspired)", "AgX"
     )
 
     private fun filterMatrix(id: Int): ColorMatrix {

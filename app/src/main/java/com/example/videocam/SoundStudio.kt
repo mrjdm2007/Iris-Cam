@@ -69,8 +69,18 @@ object SoundStudio {
 
     private fun prefs(c: Context) = c.getSharedPreferences("iris_audio", Context.MODE_PRIVATE)
 
+    @Volatile
+    var stereo = false
+        private set
+
+    fun setStereo(c: Context, on: Boolean) {
+        stereo = on
+        prefs(c).edit().putBoolean("stereo", on).apply()
+    }
+
     fun load(c: Context) {
         val p = prefs(c)
+        stereo = p.getBoolean("stereo", false)
         val saved = p.getString("bands", null)?.split(',')?.mapNotNull { it.toFloatOrNull() }
         settings = AudioSettings(
             p.getBoolean("on", false),

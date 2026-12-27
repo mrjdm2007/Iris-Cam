@@ -2657,7 +2657,8 @@ class CameraController(
         }
         if (!capture && flashPreLight && flashAvail) { // dim focus light of the two-stage flash
             b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_TORCH)
-            dimTorchKey()?.let { (k, level) -> try { b.set(k, level) } catch (_: Exception) {} }
+            if (flashFull) flashStrength()?.let { (k, max) -> runCatching { b.set(k, (max * flashPercent() / 100).coerceIn(1, max)) } }
+            else dimTorchKey()?.let { (k, level) -> try { b.set(k, level) } catch (_: Exception) {} }
         }
         // Keep the preview's ZSL ring buffer active when this camera supports it.
         if (zeroShutterLagEligible()) {
@@ -2885,29 +2886,36 @@ class CameraController(
                         afLocked = true
                         flashRestoreFocus = true
                     }
-                    // 3. exposure from what the dim light showed, then the bright flash straight away
-                    flashShot = meterFromDimLight()
+                    // 3. the light goes to full power and stays on, so there is no flash pulse to mistime
                     ui.onStateChanged()
-                    flashPreLight = false
-                    doCapture(allowHighIso) // queued before the preview update, so no gap between the two lights
-                    flashShot = null
+                    flashFull = true
                     updateRepeating()
+                    handler.postDelayed({
+                        flashShot = meterUnderFullLight()
+                        doCapture(allowHighIso)
+                        flashShot = null
+                        handler.postDelayed({
+                            flashPreLight = false
+                            flashFull = false
+                            updateRepeating()
+                        }, 250L)
+                    }, 320L) // time for the metering to settle under the bright light
                 }
             }
             handler.postDelayed(poll, 150L)
         }, 220L)
     }
-    @Volatile private var flashShot: Pair<Long, Int>? = null // exposure and ISO for the bright flash
+    @Volatile private var flashShot: Pair<Long, Int>? = null // exposure and ISO for the bright light
+    @Volatile private var flashFull = false
 
-    /** The bright flash is several times stronger than the dim light, so it needs that much less exposure. */
-    private fun meterFromDimLight(): Pair<Long, Int>? {
+    /** Same brightness the preview measured under the full light, with the shutter the mode asks for. */
+    private fun meterUnderFullLight(): Pair<Long, Int>? {
         if (!manualSensor || liveExpNs <= 0L || liveIso <= 0) return null
         val times = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return null
-        val gain = if (dimTorchKey() != null) (flashPercent() / 25.0).coerceAtLeast(1.0) else 1.0
         val want = if (cfg.fastMovingObjects) 4_000_000L else 16_600_000L
         val time = want.coerceIn(times.lower, times.upper)
-        val iso = (liveExpNs.toDouble() * liveIso / gain / time).toInt()
-        return time to iso.coerceIn(isoRange.lower, minOf(1600, isoRange.upper))
+        val iso = (liveExpNs.toDouble() * liveIso / time).toInt()
+        return time to iso.coerceIn(isoRange.lower, minOf(6400, isoRange.upper))
     }
 
     @Volatile private var flashArm = false
@@ -2917,6 +2925,7 @@ class CameraController(
     /** Called when a shot ends: releases the focus lock that the flash sequence set. */
     private fun releaseFlashFocus() {
         flashPreLight = false
+        flashFull = false
         if (flashArm) { flashArm = false; updateRepeating() }
         if (flashRestoreFocus) {
             flashRestoreFocus = false
@@ -3164,7 +3173,8 @@ class CameraController(
                     b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, time)
                     b.set(CaptureRequest.SENSOR_FRAME_DURATION, time)
                     b.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
-                    b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_SINGLE)
+                    b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_TORCH)
+                    flashStrength()?.let { (k, max) -> runCatching { b.set(k, (max * flashPercent() / 100).coerceIn(1, max)) } }
                     b.set(CaptureRequest.CONTROL_ENABLE_ZSL, false)
                 }
                 reqs.add(b.build())
@@ -3203,7 +3213,11 @@ class CameraController(
             sh.logId = if (cfg.sensorOutput) 0 else cfg.logInFile(cfg.filterId)
             sh.iso = if (bracket != null) bracket.iso[hdrRefIndex(bracket.exp.size)] else if (photoManualExposure()) cfg.iso else liveIso
             if (cfg.eyeRadialBlur && cfg.mode == 1 && eyeNx >= 0f && SystemClock.elapsedRealtime() - eyeAtMs < 4_000L) sh.eye = floatArrayOf(eyeNx, eyeNy)
-            eyeOnly?.let { sh.eye = it; sh.autoPortraitConfirmed = false; sh.bokehEnhancement = false } // eye radial only: no subject models
+            if (eyeAuto && cfg.mode == 1) {
+                sh.autoPortraitConfirmed = false; sh.bokehEnhancement = false // eye radial only: no subject models
+                if (SystemClock.elapsedRealtime() - boxAtMs < 1_500L) sh.eye = floatArrayOf(boxX, boxY)
+                else { sh.eye = null; handler.post { ui.onMessage("No eye found: photo saved without eye blur") } }
+            }
             if (bracket != null && bracket.exp.size >= 2) {
                 val rIdx = hdrRefIndex(bracket.exp.size)
                 val base = bracket.exp[rIdx].toDouble() * bracket.iso[rIdx]
@@ -3350,7 +3364,11 @@ class CameraController(
     private fun modnetPhoto() = cfg.portraitPhotoModel == 1 && ModNetMatte.available()
 
     /** Eye position (fraction of the upright picture) for the photo-only eye radial blur; set by MainActivity's eye tracker. */
-    @Volatile var eyeOnly: FloatArray? = null
+    @Volatile var eyeAuto = false // eye radial blur is selected: centre it on the eye autofocus box
+    @Volatile private var boxX = 0f
+    @Volatile private var boxY = 0f
+    @Volatile private var boxAtMs = 0L
+    fun noteEyeBox(x: Float, y: Float) { boxX = x; boxY = y; boxAtMs = SystemClock.elapsedRealtime() }
     @Volatile private var eyeNx = -1f
     @Volatile private var eyeNy = 0f
     @Volatile private var eyeAtMs = 0L

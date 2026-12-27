@@ -24,23 +24,23 @@ object PhotoEyeBlur {
         val w = src.width.toFloat(); val h = src.height.toFloat()
         val cx = ex.coerceIn(0f, 1f) * w; val cy = ey.coerceIn(0f, 1f) * h
         val maxD = max(max(hypot(cx, cy), hypot(w - cx, cy)), max(hypot(cx, h - cy), hypot(w - cx, h - cy)))
-        val keep1 = FloatArray(mw * mh) // 1 = keep the sharp picture
-        val keep2 = FloatArray(mw * mh)
-        for (y in 0 until mh) for (x in 0 until mw) {
-            val d = hypot((x + 0.5f) / mw * w - cx, (y + 0.5f) / mh * h - cy) / maxD
-            keep1[y * mw + x] = 1f - smooth(0.13f, 0.60f, d)
-            keep2[y * mw + x] = 1f - smooth(0.35f, 0.90f, d)
-        }
+        // three strengths fade in one after another with wide overlaps, so the blur builds up gradually
         val scale = max(1f, max(src.width, src.height) / 3000f) // radius follows the picture size
-        val blur1 = PhotoGpuProcessor.gaussianBlur(src, 8f * scale) ?: return null
-        val blur2 = PhotoGpuProcessor.gaussianBlur(src, 30f * scale) ?: run { blur1.recycle(); return null }
-        val o1 = PhotoGpuProcessor.blendPortrait(src, blur1, keep1, mw, mh)
-        blur1.recycle()
-        if (o1 == null) { blur2.recycle(); return null }
-        val o2 = PhotoGpuProcessor.blendPortrait(o1, blur2, keep2, mw, mh)
-        blur2.recycle()
-        if (o2 == null) return o1
-        o1.recycle()
-        return o2
+        val levels = listOf(Triple(5f, 0.08f, 0.45f), Triple(14f, 0.28f, 0.70f), Triple(32f, 0.50f, 1.0f))
+        var out: Bitmap = src
+        for ((radius, from, to) in levels) {
+            val keep = FloatArray(mw * mh) // 1 = keep the sharper picture
+            for (y in 0 until mh) for (x in 0 until mw) {
+                val d = hypot((x + 0.5f) / mw * w - cx, (y + 0.5f) / mh * h - cy) / maxD
+                keep[y * mw + x] = 1f - smooth(from, to, d)
+            }
+            val blur = PhotoGpuProcessor.gaussianBlur(src, radius * scale)
+            val next = blur?.let { PhotoGpuProcessor.blendPortrait(out, it, keep, mw, mh) }
+            blur?.recycle()
+            if (next == null) return if (out === src) null else out
+            if (out !== src) out.recycle()
+            out = next
+        }
+        return out
     }
 }
