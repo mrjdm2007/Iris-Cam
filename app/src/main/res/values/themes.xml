@@ -4,27 +4,28 @@
 
     <!-- App-wide Material 3 dark foundation. The camera view remains intentionally edge-to-edge. -->
     <style name="AppTheme" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="colorPrimary">#D0BCFF</item>
-        <item name="colorOnPrimary">#381E72</item>
-        <item name="colorPrimaryContainer">#4F378B</item>
-        <item name="colorOnPrimaryContainer">#EADDFF</item>
-        <item name="colorSecondary">#CCC2DC</item>
-        <item name="colorOnSecondary">#381E72</item>
-        <item name="colorSecondaryContainer">#4A4458</item>
-        <item name="colorOnSecondaryContainer">#E8DEF8</item>
-        <item name="colorTertiary">#EFB8C8</item>
-        <item name="colorSurface">#141218</item>
-        <item name="colorOnSurface">#E6E0E9</item>
-        <item name="colorSurfaceVariant">#2B2930</item>
-        <item name="colorOnSurfaceVariant">#CAC4D0</item>
-        <item name="colorOutline">#49454F</item>
+        <item name="colorPrimary">#F2B445</item>
+        <item name="colorOnPrimary">#1B1300</item>
+        <item name="colorPrimaryContainer">#4A3710</item>
+        <item name="colorOnPrimaryContainer">#FFE7B3</item>
+        <item name="colorSecondary">#C8C8CB</item>
+        <item name="colorOnSecondary">#1B1300</item>
+        <item name="colorSecondaryContainer">#39393D</item>
+        <item name="colorOnSecondaryContainer">#EDEDEF</item>
+        <item name="colorTertiary">#D9A28A</item>
+        <item name="colorSurface">#111113</item>
+        <item name="colorOnSurface">#ECECEC</item>
+        <item name="colorSurfaceVariant">#29292C</item>
+        <item name="colorOnSurfaceVariant">#C6C6C9</item>
+        <item name="colorOutline">#47474B</item>
         <item name="colorError">#F2B8B5</item>
-        <item name="android:colorAccent">#D0BCFF</item>
-        <item name="android:statusBarColor">#0F0D13</item>
-        <item name="android:navigationBarColor">#0F0D13</item>
+        <item name="android:colorAccent">#F2B445</item>
+        <item name="android:statusBarColor">#0B0B0C</item>
+        <item name="android:navigationBarColor">#0B0B0C</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowFullscreen">true</item>
-        <item name="android:windowBackground">#0F0D13</item>
+        <item name="android:windowBackground">#0B0B0C</item>
+        <item name="android:windowAnimationStyle">@style/Motion.Activity</item>
         <item name="materialAlertDialogTheme">@style/ThemeOverlay.IrisCam.MaterialAlertDialog</item>
         <!-- Menus (TOOLS, GRID, ...) use the same rounded violet surface as dialogs -->
         <item name="android:popupMenuStyle">@style/Widget.IrisCam.PopupMenu</item>
@@ -39,13 +40,13 @@
 
     <style name="TextAppearance.IrisCam.MenuItem" parent="@android:style/TextAppearance.Material.Widget.PopupMenu.Large">
         <item name="android:textSize">15sp</item>
-        <item name="android:textColor">#E6E0E9</item>
+        <item name="android:textColor">#ECECEC</item>
     </style>
 
     <!-- Dialogs: rounded violet card, spaced title, readable body, lilac text buttons -->
     <style name="ThemeOverlay.IrisCam.MaterialAlertDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
-        <item name="colorPrimary">#D0BCFF</item>
-        <item name="colorSecondary">#CCC2DC</item>
+        <item name="colorSecondary">#C8C8CB</item>
+        <item name="android:windowAnimationStyle">@style/SheetPage</item>
         <item name="alertDialogStyle">@style/MaterialAlertDialog.IrisCam</item>
         <item name="materialAlertDialogTitleTextStyle">@style/MaterialAlertDialog.IrisCam.Title</item>
         <item name="materialAlertDialogBodyTextStyle">@style/MaterialAlertDialog.IrisCam.Body</item>
@@ -56,32 +57,39 @@
 
     <style name="ShapeAppearance.IrisCam.Dialog" parent="">
         <item name="cornerFamily">rounded</item>
-        <item name="cornerSize">24dp</item>
+        <item name="cornerSize">14dp</item>
     </style>
 
     <style name="MaterialAlertDialog.IrisCam" parent="MaterialAlertDialog.Material3">
         <item name="shapeAppearance">@style/ShapeAppearance.IrisCam.Dialog</item>
         <item name="shapeAppearanceOverlay">@null</item>
-        <item name="backgroundTint">#FF1C1A22</item>
+        <item name="backgroundTint">#FF161618</item>
     </style>
 
     <style name="MaterialAlertDialog.IrisCam.Title" parent="MaterialAlertDialog.Material3.Title.Text">
         <item name="android:textSize">18sp</item>
-        <item name="android:textColor">#E6E0E9</item>
+        <item name="android:textColor">#ECECEC</item>
         <item name="android:textStyle">bold</item>
         <item name="android:letterSpacing">0.01</item>
     </style>
 
     <style name="MaterialAlertDialog.IrisCam.Body" parent="MaterialAlertDialog.Material3.Body.Text">
         <item name="android:textSize">14sp</item>
-        <item name="android:textColor">#CFC9D6</item>
+        <item name="android:textColor">#CCCCCE</item>
         <item name="android:lineSpacingMultiplier">1.3</item>
     </style>
 
     <style name="Widget.IrisCam.DialogButton" parent="Widget.Material3.Button.TextButton.Dialog">
         <item name="android:textSize">14sp</item>
         <item name="android:textStyle">bold</item>
-        <item name="android:textColor">#D0BCFF</item>
+        <item name="android:textColor">#F2B445</item>
         <item name="android:minHeight">44dp</item>
+    </style>
+
+    <style name="Motion.Activity" parent="@android:style/Animation.Activity">
+        <item name="android:activityOpenEnterAnimation">@anim/page_in</item>
+        <item name="android:activityOpenExitAnimation">@anim/hold</item>
+        <item name="android:activityCloseEnterAnimation">@anim/hold</item>
+        <item name="android:activityCloseExitAnimation">@anim/page_out</item>
     </style>
 </resources>

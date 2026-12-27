@@ -1,0 +1,5 @@
+<resources>
+<style name="SwipeNext" parent=""><item name="android:windowEnterAnimation">@anim/slide_in_r</item><item name="android:windowExitAnimation">@anim/slide_out_l</item></style>
+<style name="SwipePrev" parent=""><item name="android:windowEnterAnimation">@anim/slide_in_l</item><item name="android:windowExitAnimation">@anim/slide_out_r</item></style>
+<style name="NoAnim" parent=""><item name="android:windowEnterAnimation">@null</item><item name="android:windowExitAnimation">@null</item></style>
+</resources>

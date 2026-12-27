@@ -6,6 +6,9 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
@@ -21,6 +24,7 @@
     <uses-feature android:name="android.hardware.location" android:required="false" />
 
     <application
+        android:name=".IrisApp"
         android:allowBackup="false"
         android:largeHeap="true"
         android:icon="@mipmap/ic_launcher"
@@ -61,6 +65,12 @@
             android:exported="false"
             android:screenOrientation="fullSensor"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode" />
+        <activity android:name=".MultiViewActivity" android:screenOrientation="fullSensor"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize" android:exported="false" />
+        <activity android:name=".WhiteBalanceActivity" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize" android:exported="false" />
+        <activity android:name=".CalibrateActivity" android:screenOrientation="portrait" android:exported="false" />
+        <activity android:name=".ColourCheckerActivity" android:screenOrientation="fullSensor"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize" android:exported="false" />
         <activity
             android:name=".LightActivity"
             android:exported="false"
@@ -76,5 +86,7 @@
             android:name=".SensorProbeActivity"
             android:exported="false"
             android:screenOrientation="fullSensor" />
+        <activity android:name=".DatamoshActivity" android:exported="false" android:screenOrientation="portrait"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
     </application>
 </manifest>
