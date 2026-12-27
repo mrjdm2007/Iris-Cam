@@ -11,8 +11,12 @@ android {
         applicationId = "com.iris.cam"
         minSdk = 29
         targetSdk = 34
-        versionCode = 26
-        versionName = "2.6-v26"
+        // Each GitHub build gets a higher number, which is what the in-app update check compares.
+        val run = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+        versionCode = if (run != null) 1000 + run else 26
+        versionName = if (run != null) "2.6.$run" else "2.6-v26"
+        // "owner/repo" to check for updates; set automatically on GitHub, or use -PirisRepo=owner/repo
+        resValue("string", "update_repo", (project.findProperty("irisRepo") as String?) ?: System.getenv("GITHUB_REPOSITORY") ?: "")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") } // phones only: smaller APK
     }
 
