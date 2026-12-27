@@ -4362,13 +4362,21 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun showSettings() {
         Menu.show(this, "Settings", listOf(
             Menu.Section("Capture", listOf("Flash brightness", "JPEG quality", "Highlight-weighted", "ZSL", "Autofocus", "2x method", "Anti-flicker")),
-            Menu.Section("Image processing", listOf("Edge enhancement", "Contrast by lens", "Chromatic", "Skin-tone", "Portrait photo model", "Auto LUT")),
+            Menu.Section("Image processing", listOf("Ultra HDR gain map", "Edge enhancement", "Contrast by lens", "Chromatic", "Skin-tone", "Portrait photo model", "Auto LUT")),
             Menu.Section("Screen and controls", listOf("Appearance", "App UI", "Photo preview", "Video preview", "1.4x button", "Histogram", "Load readout", "Haptic")),
             Menu.Section("Privacy", listOf("Location tag")),
             Menu.Section("About", listOf("Privacy policy", "Credits")),
             Menu.Section("Reset", listOf("Reset video", "Reset photo", "Reset everything"))
         ), fullScreen = true, searchable = true, closesMenu = { it.startsWith("App UI") || it.startsWith("Appearance") }) {
             settingsItems() + listOf<Pair<String, () -> Unit>>(
+                "Ultra HDR gain map: ${if (cam.gainMapOn) "On" else "Off"}" to {
+                    if (idle()) {
+                        val on = !cam.gainMapOn
+                        getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("hdr_gain_map", on).apply()
+                        refreshUi()
+                        toast(if (on) "Ultra HDR gain map on" else "Ultra HDR gain map off")
+                    }
+                },
                 "Privacy policy" to { AboutPages.privacy(this) },
                 "Credits" to { AboutPages.credits(this) },
                 "Flash brightness: ${getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("flash_level", 100)}%" to {

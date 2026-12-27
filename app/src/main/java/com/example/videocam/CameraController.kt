@@ -2403,6 +2403,9 @@ class CameraController(
 
     val ultraHdrAvailable: Boolean get() = Build.VERSION.SDK_INT >= 34 && jprSizes.isNotEmpty()
 
+    /** Settings switch for the gain map on merged (Mertens) HDR photos. Off by default: it can show halos. */
+    val gainMapOn: Boolean get() = tv.context.getSharedPreferences("iris_ui", Context.MODE_PRIVATE).getBoolean("hdr_gain_map", false)
+
     private fun captureFormat(): Int = when {
         effMode() == 1 -> ImageFormat.RAW_SENSOR
         // JPEG_R must be saved byte-for-byte to preserve its gain map. If a pixel filter
@@ -3685,7 +3688,7 @@ class CameraController(
                 throw IllegalStateException("Couldn't encode the fused HDR picture")
             val baseBytes = stream.toByteArray()
             fused.bitmap.recycle()
-            val gm: android.graphics.Bitmap? = null // gain map off: it left dots and halos
+            val gm = if (gainMapOn) fused.gainMap else null
             val blob = if (gm != null) UltraHdr.assemble(baseBytes, gm, sh.hdrFactor) else null
             fused.gainMap?.recycle()
             uri = saveBytes(blob ?: baseBytes, "$base.jpg", sh)
