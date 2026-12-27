@@ -10,6 +10,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -63,3 +65,10 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      # The in-app updater reads the latest release. Published only with your own key, so updates always install.
+      - name: Publish release
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && env.IRIS_KEYSTORE != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v$((1000 + GITHUB_RUN_NUMBER))" app/build/outputs/apk/release/*.apk --title "Iris Cam 2.6.$GITHUB_RUN_NUMBER" --target "$GITHUB_SHA" --latest --generate-notes
