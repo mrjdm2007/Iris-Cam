@@ -721,8 +721,7 @@ class CameraController(
         dropPending()
         closeSession()
         releaseRecorder()
-        device?.close()
-        device = null
+        closeDeviceAsync()
         handler.postDelayed({ if (started && device == null && tv.isAvailable) openCamera() }, 400)
     }
 
@@ -754,7 +753,17 @@ class CameraController(
         zslEncoder.shutdown()
         segExec.shutdown()
         stopExec.shutdown()
+        closeExec.shutdown()
         cbThread.quitSafely()
+    }
+
+    /** CameraDevice.close() can block for hundreds of ms, so lens and mode changes do it off the main thread. */
+    private val closeExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    private fun closeDeviceAsync() {
+        val old = device ?: return
+        device = null
+        closeExec.execute { runCatching { old.close() } }
     }
 
     /** Opens the next camera as soon as the old one reports closed. */
@@ -775,9 +784,8 @@ class CameraController(
         pendingOpen?.let { handler.removeCallbacks(it) }
         val open = Runnable { pendingOpen = null; if (started && device == null && tv.isAvailable) openCamera() }
         pendingOpen = open
-        device?.close()
-        device = null
-        handler.postDelayed(open, 350) // fallback if the close callback never comes
+        closeDeviceAsync()
+        handler.postDelayed(open, 1500) // fallback if the close callback never comes
     }
 
     fun reconfigure() {

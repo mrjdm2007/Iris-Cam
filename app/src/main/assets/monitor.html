@@ -109,22 +109,54 @@
   button:active { transform:scale(.97); }
   details[open] > *:not(summary) { animation:rise .3s ease both; }
   @media (prefers-reduced-motion: reduce) { * { animation:none !important; transition:none !important; } }
+
+  /* layout: one-row header, record bar, side controls on wide screens, picture aids */
+  #top { flex-wrap:nowrap; }
+  #info { display:flex; gap:6px; min-width:0; overflow:hidden; white-space:nowrap; }
+  .chip { background:var(--surface2); border-radius:8px; padding:4px 8px; font-size:12px; }
+  #more { position:relative; } #more summary { cursor:pointer; list-style:none; background:var(--surface2); border-radius:10px; padding:9px 15px; }
+  #menu { position:absolute; right:0; top:calc(100% + 8px); display:flex; flex-direction:column; gap:6px; min-width:200px; max-height:70vh; overflow:auto; background:var(--surface); border:1px solid var(--outline); border-radius:16px; padding:8px; z-index:20; }
+  #bar { display:flex; gap:12px; align-items:center; flex-basis:100%; }
+  #bar button { white-space:nowrap; } #barTc { font-variant-numeric:tabular-nums; font-weight:600; } #bar small { display:none; }
+  #focus, #zoom { height:44px; }
+  .moves { margin:8px 0; } .moves summary { cursor:pointer; color:var(--muted); font-size:13px; padding:8px 0; }
+  #aids, #histo { position:absolute; pointer-events:none; z-index:1; }
+  #aids { left:0; top:0; width:100%; height:100%; }
+  #histo { left:8px; top:8px; width:160px; height:72px; background:#000a; border-radius:8px; }
+  #wrap { top:var(--top, 52px); }
+  @media (max-width:900px), (max-height:500px) {
+    #bar { position:fixed; left:0; right:0; bottom:0; z-index:6; background:#111112; border-top:1px solid var(--outline); padding:8px 12px calc(8px + env(safe-area-inset-bottom)); }
+    #panel { padding-bottom:84px; } #info .chip:first-child, #tc { display:none; }
+  }
+  @media (orientation:portrait) and (max-width:900px) { #wrap { top:var(--top, 52px); } }
+  @media (orientation:landscape) and (max-height:500px) { #wrap { top:var(--top, 52px); } }
+  .brand { white-space:nowrap; }
+  @media (max-width:500px) { .brand { display:none; } }
+  @media (orientation:landscape) and (max-height:500px) { #bar { left:62vw; } }
+  @media (min-width:1000px) and (min-height:501px) {
+    body { display:grid; grid-template-columns:minmax(0,1fr) 360px; grid-template-rows:auto minmax(0,1fr); height:100vh; overflow:hidden; }
+    #top { grid-column:1 / -1; }
+    #wrap { position:relative; top:0; align-items:center; min-height:0; }
+    #panel { display:block; overflow-y:auto; min-height:0; width:100%; padding:10px; margin:0; }
+    #panel > * { margin-bottom:10px; } .grp { min-width:0; }
+    #bar { position:sticky; top:-10px; z-index:3; background:var(--bg); padding:10px 0; }
+  }
 </style>
 </head>
 <body>
 <div id="top">
   <span class="brand">IRIS CAM</span><span id="rec"></span><span id="tc">--:--:--</span>
-  <span id="info">connecting...</span><span class="badge">LIVE MONITOR</span>
+  <span id="info">connecting...</span>
   <span style="flex:1"></span>
   
   
-  <button id="res">Preview 720p</button>
-  <button id="fs">Fullscreen</button>
   
-  <button id="gridBtn">Grid</button>
-  <button id="chatBtn">💬 Chat</button>
   
-  <details id="more"><summary>More</summary><button id="light">Screen light</button><button id="lighting">Lighting conditions</button><button id="chk">Colour checker</button><button id="bleBtn">Bluetooth controls</button></details>
+  
+  
+  <button id="chatBtn">Chat</button>
+  
+  <details id="more"><summary>More</summary><div id="menu"><button id="res">Preview 720p</button><button id="fs">Fullscreen</button><button id="gridBtn">Grid</button><button id="light">Screen light</button><button id="lighting">Lighting conditions</button><button id="chk">Colour checker</button><button id="bleBtn">Bluetooth controls</button></div></details>
 </div>
 <div id="checker"><div class="grid"></div><div class="ramp"></div><small>Turn this screen to full brightness and switch off night light. Tap to close.</small></div>
 <div id="chat"><h3>Crew chat <button id="chatClose">Close</button></h3><div id="msgs"></div><div id="quick"></div><form id="chatForm"><input id="msg" maxlength="300" placeholder="Message" autocomplete="off"><button>Send</button></form></div>
@@ -138,33 +170,31 @@
   </div>
 </div>
 <div id="panel">
-  <div class="grp">
-    <h3>Camera</h3>
-    <div class="row">
-      <button id="bRec" class="big red">● REC</button>
-    </div>
-    <div class="row"><button id="bSound">Enable sound</button><small id="sndInfo"></small></div>
-  </div>
+  <div id="bar"><button id="bRec" class="big red">● REC</button><span id="barTc">00:00:00</span><button id="bSound">Enable sound</button><small id="sndInfo"></small></div>
   <div class="grp">
     <h3>Focus pull</h3>
     <div class="sliderrow"><input id="focus" type="range" min="0" max="100" value="0"><span id="focusV" class="val">AF</span></div>
-    <div class="rack"><button id="focusA" class="mark">Set A</button><button id="focusB" class="mark">Set B</button><select id="focusTime"><option>1</option><option>2</option><option selected>3</option><option>5</option><option>8</option><option>12</option></select><button id="focusRack">Rack A → B</button></div>
+    <details class="moves"><summary>Moves (A to B)</summary><div class="rack"><button id="focusA" class="mark">Set A</button><button id="focusB" class="mark">Set B</button><select id="focusTime"><option>1</option><option>2</option><option selected>3</option><option>5</option><option>8</option><option>12</option></select><button id="focusRack">Rack A → B</button></div></details>
     <div class="row" id="smartRow" style="flex-wrap:wrap"></div>
     <div class="row"><button id="bAf">Autofocus</button><button id="fNear">Near</button><button id="fFar">Far</button></div>
   </div>
   <div class="grp">
     <h3>Zoom</h3>
     <div class="sliderrow"><input id="zoom" type="range" min="1" max="7" step="0.01" value="1"><span id="zoomV" class="val">1.0x</span></div>
-    <div class="rack"><button id="zoomA" class="mark">Set A</button><button id="zoomB" class="mark">Set B</button><select id="zoomTime"><option>1</option><option>2</option><option>3</option><option selected>5</option><option>8</option><option>12</option></select><button id="zoomPull">Pull A → B</button></div>
+    <details class="moves"><summary>Moves (A to B)</summary><div class="rack"><button id="zoomA" class="mark">Set A</button><button id="zoomB" class="mark">Set B</button><select id="zoomTime"><option>1</option><option>2</option><option>3</option><option selected>5</option><option>8</option><option>12</option></select><button id="zoomPull">Pull A → B</button></div></details>
     <div class="row"><button data-z="1">1x</button><button data-z="2">2x</button><button data-z="2.7">2.7x</button></div>
   </div>
   <div class="grp">
     <h3>Exposure</h3>
     <div class="row"><button id="bManual">Auto</button><span class="val" id="expInfo"></span></div>
     <div class="sliderrow"><input id="exposure" type="range" min="-2" max="2" step="0.1" value="0"><span class="val" id="exposureV">EV 0.0</span></div>
-    <div class="rack"><button id="expA" class="mark">Set A</button><button id="expB" class="mark">Set B</button><select id="expTime"><option>1</option><option>2</option><option>3</option><option selected>5</option><option>8</option><option>12</option></select><button id="expPull">Pull A → B</button></div>
-    <div class="row"><label>ISO</label><input id="iso" type="number" min="50" max="12800" step="50" style="width:90px"><button id="setIso">Set</button></div>
-    <div class="row"><label>Shutter 1/</label><input id="shut" type="number" min="1" max="8000" style="width:90px"><button id="setShut">Set</button></div>
+    <details class="moves"><summary>Moves (A to B)</summary><div class="rack"><button id="expA" class="mark">Set A</button><button id="expB" class="mark">Set B</button><select id="expTime"><option>1</option><option>2</option><option>3</option><option selected>5</option><option>8</option><option>12</option></select><button id="expPull">Pull A → B</button></div></details>
+    <div id="manualRows" hidden><div class="row"><label>ISO</label><input id="iso" type="number" min="50" max="12800" step="50" style="width:90px"><button id="setIso">Set</button></div>
+    <div class="row"><label>Shutter 1/</label><input id="shut" type="number" min="1" max="8000" style="width:90px"><button id="setShut">Set</button></div></div>
+  </div>
+  <div class="grp">
+    <h3>Picture aids</h3>
+    <div class="row"><button class="gold" id="aHist">Histogram</button><button class="gold" id="aZebra">Zebras</button><button class="gold" id="aPeak">Peaking</button></div>
   </div>
 </div>
 <script>
@@ -362,7 +392,12 @@
     $('tc').textContent = s.tc || '';
     document.body.classList.toggle('rec', !!s.rec);
     chat(s.chat || []);
-    $('info').textContent = (s.mode || '') + ' | ' + (s.res || '') + ' ' + (s.fps || '') + 'fps | ' + (s.battery || '') + '% batt';
+    $('info').textContent = '';
+    [s.mode === 'photo' ? 'Photo' : 'Video', s.res, s.fps ? s.fps + ' fps' : '', s.battery ? s.battery + '%' : ''].forEach(function (t) {
+      if (!t) return; var c = document.createElement('span'); c.className = 'chip'; c.textContent = t; $('info').appendChild(c);
+    });
+    $('barTc').textContent = s.tc || '';
+    $('manualRows').hidden = !s.manual;
     $('bRec').textContent = s.rec ? '■ STOP' : (s.mode === 'photo' ? '● CAPTURE' : '● REC');
     if (!focusDrag) { $('focus').value = Math.round((s.focus || 0) * 100); }
     $('focusV').textContent = s.manualFocus ? Math.round((s.focus || 0) * 100) + '%' : 'AF';
@@ -395,7 +430,7 @@
       if (l.from !== 'Browser' && !$('chat').classList.contains('on')) unread++;
       $('msgs').scrollTop = $('msgs').scrollHeight;
     });
-    $('chatBtn').textContent = unread ? '💬 Chat (' + unread + ')' : '💬 Chat';
+    $('chatBtn').textContent = unread ? 'Chat (' + unread + ')' : 'Chat';
   }
   $('chatBtn').onclick = function () { $('chat').classList.add('on'); unread = 0; chat([]); $('msgs').scrollTop = $('msgs').scrollHeight; };
   $('chatClose').onclick = function () { $('chat').classList.remove('on'); };
@@ -1176,12 +1211,65 @@ var IrisLighting = (function () {
     load();
   }
   var top = document.getElementById('top');
-  button(top, 'Teleprompter', prompter);
-  button(top, 'Playback', clips);
+  var menu = document.getElementById('menu');
+  button(menu, 'Teleprompter', prompter);
+  button(menu, 'Playback', clips);
   var warn = el('b', '', 'color:#ff6b60'); top.appendChild(warn);
   setInterval(function () {
     fetch('/state?pin=' + pin()).then(function (r) { return r.json(); }).then(function (s) { warn.textContent = s.silent ? '⚠ Mic silent' : ''; }).catch(function () {});
   }, 2000);
+})();
+</script>
+<script>
+// header height for the pinned picture, and histogram / zebras / peaking drawn in this browser
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var top = $('top');
+  function size() { document.documentElement.style.setProperty('--top', top.offsetHeight + 'px'); }
+  if (window.ResizeObserver) new ResizeObserver(size).observe(top);
+  size();
+  document.addEventListener('click', function (e) { var m = $('more'); if (m.open && (!m.contains(e.target) || e.target.tagName === 'BUTTON')) m.open = false; });
+  var on = { aHist: false, aZebra: false, aPeak: false }, timer = null, aids = null, histo = null;
+  var work = document.createElement('canvas'), wx = work.getContext('2d', { willReadFrequently: true });
+  function draw() {
+    var stage = $('stage'), v = stage.querySelector('video'), src = v || $('v');
+    var sw = v ? v.videoWidth : src.naturalWidth, sh = v ? v.videoHeight : src.naturalHeight;
+    if (!sw || !sh || document.hidden) return;
+    var w = 480, h = Math.round(w * sh / sw);
+    if (work.width !== w || work.height !== h) { work.width = aids.width = w; work.height = aids.height = h; }
+    wx.drawImage(src, 0, 0, w, h);
+    var d = wx.getImageData(0, 0, w, h).data, out = aids.getContext('2d').createImageData(w, h), o = out.data;
+    var Y = new Uint8Array(w * h), bins = new Uint32Array(64), x, y, i;
+    for (i = 0; i < w * h; i++) { Y[i] = (d[i * 4] * 54 + d[i * 4 + 1] * 183 + d[i * 4 + 2] * 19) >> 8; bins[Y[i] >> 2]++; }
+    for (y = 0; y < h - 1; y++) for (x = 0; x < w - 1; x++) {
+      i = y * w + x;
+      var c = null;
+      if (on.aPeak && Math.abs(Y[i] - Y[i + 1]) + Math.abs(Y[i] - Y[i + w]) > 40) c = [60, 255, 90];
+      else if (on.aZebra && Y[i] >= 242 && (x + y) % 8 < 4) c = [0, 0, 0];
+      if (c) { o[i * 4] = c[0]; o[i * 4 + 1] = c[1]; o[i * 4 + 2] = c[2]; o[i * 4 + 3] = 255; }
+    }
+    aids.getContext('2d').putImageData(out, 0, 0);
+    // the H.264 picture is sized and rotated by CSS: follow it
+    if (v) { ['width', 'height', 'left', 'top', 'transform'].forEach(function (k) { aids.style[k] = v.style[k]; }); }
+    else { aids.style.cssText = ''; }
+    histo.style.display = on.aHist ? '' : 'none';
+    if (on.aHist) {
+      var g = histo.getContext('2d'), max = 1;
+      for (i = 1; i < 63; i++) max = Math.max(max, bins[i]);
+      g.clearRect(0, 0, 160, 72); g.fillStyle = '#ECECEC';
+      for (i = 0; i < 64; i++) { var bh = Math.min(68, bins[i] / max * 68); g.fillRect(i * 2.5, 72 - bh, 2, bh); }
+    }
+  }
+  function sync() {
+    var any = on.aHist || on.aZebra || on.aPeak;
+    if (any && !timer) {
+      aids = document.createElement('canvas'); aids.id = 'aids';
+      histo = document.createElement('canvas'); histo.id = 'histo'; histo.width = 160; histo.height = 72;
+      $('stage').appendChild(aids); $('stage').appendChild(histo);
+      timer = setInterval(draw, 100); draw();
+    } else if (!any && timer) { clearInterval(timer); timer = null; aids.remove(); histo.remove(); }
+  }
+  Object.keys(on).forEach(function (id) { $(id).onclick = function () { on[id] = !on[id]; this.classList.toggle('on', on[id]); sync(); }; });
 })();
 </script>
 </body>
