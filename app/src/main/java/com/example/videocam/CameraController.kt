@@ -721,8 +721,11 @@ class CameraController(
         dropPending()
         closeSession()
         releaseRecorder()
+        pendingOpen?.let { handler.removeCallbacks(it) }
+        val open = Runnable { pendingOpen = null; if (started && device == null && tv.isAvailable) openCamera() }
+        pendingOpen = open
         closeDeviceAsync()
-        handler.postDelayed({ if (started && device == null && tv.isAvailable) openCamera() }, 400)
+        handler.postDelayed(open, 1500) // fallback if the close callback never comes
     }
 
     fun stop() {
@@ -734,6 +737,8 @@ class CameraController(
         else if (stopping) try { stopExec.submit {}.get(4, TimeUnit.SECONDS) } catch (_: Exception) {}
         closeSession()
         releaseRecorder()
+        // going to the background: also wait for a close that a lens switch left running
+        runCatching { closeExec.submit {}.get(2, TimeUnit.SECONDS) }
         device?.close()
         device = null
         previewSurface?.release()
@@ -947,8 +952,6 @@ class CameraController(
         var rec: GlVideoRecorder? = null
         try {
             val audio = !highSpeed && cfg.micId != -2
-            val o = newOutput()
-            out = o
             val os = outSize()
             val cropIt = effRatio() > 0
             // When GL is active in portrait mode, rotate the camera's landscape buffer
@@ -1004,7 +1007,8 @@ class CameraController(
                 // GL output is physically upright (portrait too): keep metadata at zero so players don't rotate twice
                 if (cropIt || portraitOutput) 0 else orientationHint(),
                 locationProvider?.invoke()?.let { Pair(it.latitude.toFloat(), it.longitude.toFloat()) },
-                SPLIT_BYTES, o.pfd.fileDescriptor,
+                SPLIT_BYTES,
+                firstOutput = { newOutput().also { out = it }.pfd.fileDescriptor },
                 nextOutput = {
                     try {
                         val n = newOutput(); nextOut = n; n.pfd.fileDescriptor

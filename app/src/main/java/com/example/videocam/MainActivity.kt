@@ -171,6 +171,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private var swap: ImageView? = null
+    private var lastSwitchMs = 0L
     private var readyNo = 0
     private var readyFrame = 0L
 
@@ -199,7 +200,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         swap = cover
         root.addView(cover, lp(MATCH, MATCH, Gravity.CENTER))
-        cover.animate().alpha(1f).setDuration(90).withEndAction {
+        // Show the cover at once and give it one frame to reach the screen: change() keeps this thread busy.
+        val tapped = SystemClock.elapsedRealtime()
+        cover.alpha = 1f
+        val begin = Runnable {
             val start = previewFrameNo
             val ready = readyNo
             val since = SystemClock.elapsedRealtime()
@@ -210,7 +214,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     // reveal once the new session is up and drawing; the other two are safety nets
                     val drawn = readyNo != ready && previewFrameNo > readyFrame + 1
                     if ((age > 80 && drawn) || (age > 900 && previewFrameNo > start + 3) || age > 2500) {
-                        cover.animate().alpha(0f).scaleX(1.06f).scaleY(1.06f).setDuration(240).setInterpolator(android.view.animation.DecelerateInterpolator()).withEndAction {
+                        val took = SystemClock.elapsedRealtime() - tapped
+                        android.util.Log.i("IrisCam", "SWITCH $label: $took ms")
+                        lastSwitchMs = took // shown in the load readout
+                        cover.animate().alpha(0f).scaleX(1.06f).scaleY(1.06f).setDuration(120).setInterpolator(android.view.animation.DecelerateInterpolator()).withEndAction {
                             root.removeView(cover)
                             if (swap === cover) swap = null
                         }.start()
@@ -218,7 +225,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 }
             }
             ui.postDelayed(wait, 16)
-        }.start()
+            Unit
+        }
+        cover.postOnAnimation { cover.postOnAnimation(begin) }
     }
 
     /** Writes the state to logcat whenever the preview falls under 10 fps, to find the cause of stalls. */
@@ -964,7 +973,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             if (gliding) return
             gliding = true
             setPhoto(target == 1f)
-            postDelayed({ gliding = false; then() }, 260L)
+            postDelayed({ gliding = false; then() }, 130L) // the toggle is most of the way across by now
         }
 
         override fun onMeasure(w: Int, h: Int) = setMeasuredDimension((88 * d).toInt(), (42 * d).toInt())
@@ -3215,6 +3224,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val start = sb.length
         sb.append("${SysStats.temp.toInt()}°C").append(if (hot) " OVERHEATING" else if (SysStats.temp >= 39f || thermal >= 2) " HOT" else "")
         sb.setSpan(android.text.style.ForegroundColorSpan(if (hot) Color.RED else if (SysStats.temp >= 39f) Color.YELLOW else Color.GREEN), start, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        if (lastSwitchMs > 0) sb.append(" SW ${lastSwitchMs}ms")
         statsView.text = sb
     }
 

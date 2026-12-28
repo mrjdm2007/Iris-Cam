@@ -38,7 +38,7 @@ class GlVideoRecorder(
     private val orientationHint: Int,
     private val location: Pair<Float, Float>?,
     private val splitBytes: Long,
-    private val firstOutput: FileDescriptor,
+    private val firstOutput: () -> FileDescriptor, // called by start(), so no file exists until you record
     /** Called on the drain thread at a key frame once [splitBytes] is reached; returns the next file or null to stop splitting. */
     private val nextOutput: () -> FileDescriptor?,
     /** Called after the previous file's muxer was stopped (finalize it) and the new one started. */
@@ -170,13 +170,13 @@ class GlVideoRecorder(
             aEnc = ae
             aDone = false
         }
-        val m = MediaMuxer(firstOutput, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        m.setOrientationHint(orientationHint)
-        location?.let { try { m.setLocation(it.first, it.second) } catch (_: Exception) {} }
-        muxer = m
     }
 
     fun start() {
+        val m = MediaMuxer(firstOutput(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        m.setOrientationHint(orientationHint)
+        location?.let { try { m.setLocation(it.first, it.second) } catch (_: Exception) {} }
+        muxer = m
         vEnc.start()
         vThread = Thread({ drainVideo() }, "rec-video").also { it.start() }
         aEnc?.let { ae ->
