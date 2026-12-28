@@ -704,7 +704,7 @@ class CameraController(
         if (device == null && tv.isAvailable) openCamera()
     }
 
-    private var openGen = 0
+    @Volatile private var openGen = 0 // also read by cameraExec
     private var openingAt = 0L
 
     /** Forgets any open or session setup still in progress, so its late or missing callback can't block the next one. */
@@ -737,8 +737,8 @@ class CameraController(
         else if (stopping) try { stopExec.submit {}.get(4, TimeUnit.SECONDS) } catch (_: Exception) {}
         closeSession()
         releaseRecorder()
-        // going to the background: also wait for a close that a lens switch left running
-        runCatching { closeExec.submit {}.get(2, TimeUnit.SECONDS) }
+        // going to the background: wait for an open or close that is still running
+        runCatching { cameraExec.submit {}.get(2, TimeUnit.SECONDS) }
         device?.close()
         device = null
         previewSurface?.release()
@@ -758,17 +758,20 @@ class CameraController(
         zslEncoder.shutdown()
         segExec.shutdown()
         stopExec.shutdown()
-        closeExec.shutdown()
+        cameraExec.shutdown()
         cbThread.quitSafely()
     }
 
-    /** CameraDevice.close() can block for hundreds of ms, so lens and mode changes do it off the main thread. */
-    private val closeExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+    /**
+     * The blocking camera calls (open, and close on a lens change) run here, one at a time and in order, so an open can
+     * never overtake a close. Camera callbacks are still delivered on the main thread, which owns all the state.
+     */
+    private val cameraExec = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     private fun closeDeviceAsync() {
         val old = device ?: return
         device = null
-        closeExec.execute { runCatching { old.close() } }
+        cameraExec.execute { runCatching { old.close() } }
     }
 
     /** Opens the next camera as soon as the old one reports closed. */
@@ -822,7 +825,7 @@ class CameraController(
 
     private fun openCamera() {
         // only one open at a time: a second one makes the camera service report an error
-        if (device != null || SystemClock.elapsedRealtime() - openingAt < 3000) return
+        if (released || device != null || SystemClock.elapsedRealtime() - openingAt < 3000) return
         activePhysicalLensId = null
         if (cameraIds.isEmpty()) {
             ui.onMessage("No usable camera found")
@@ -833,7 +836,8 @@ class CameraController(
             loadChars(cfg.cameraId)
             val mine = openGen
             openingAt = SystemClock.elapsedRealtime()
-            manager.openCamera(cfg.cameraId, object : CameraDevice.StateCallback() {
+            val id = cfg.cameraId
+            val callback = object : CameraDevice.StateCallback() {
                 override fun onOpened(cd: CameraDevice) {
                     if (!started || mine != openGen) {
                         cd.close()
@@ -866,7 +870,20 @@ class CameraController(
                     if (device === cd) device = null
                     if (mine == openGen) { openingAt = 0L; dropPending(); ui.onMessage("Camera error $error, restarting"); retryOpen() }
                 }
-            }, handler)
+            }
+            cameraExec.execute {
+                if (mine != openGen) return@execute // stopped or switched again while waiting
+                try {
+                    manager.openCamera(id, callback, handler)
+                } catch (e: Exception) {
+                    handler.post {
+                        if (mine == openGen) {
+                            openingAt = 0L
+                            ui.onMessage("Couldn't open camera: ${e.message}")
+                        }
+                    }
+                }
+            }
         } catch (e: Exception) {
             openingAt = 0L
             ui.onMessage("Couldn't open camera: ${e.message}")
