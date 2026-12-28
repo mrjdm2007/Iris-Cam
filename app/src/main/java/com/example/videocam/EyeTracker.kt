@@ -133,15 +133,6 @@ class EyeTracker {
             .build()
     )
 
-    // Face boxes only (no landmarks): runs first on every picture; landmarks are computed only when the rules allow.
-    private val faceOnlyDetector: FaceDetector = FaceDetection.getClient(
-        FaceDetectorOptions.Builder()
-            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-            .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_NONE)
-            .setMinFaceSize(0.08f)
-            .build()
-    )
-
     /** Which eye was chosen last (-1 = left in the picture, 1 = right); kept until the head clearly turns the other way. */
     private var lastSide = 0
 
@@ -205,7 +196,7 @@ class EyeTracker {
         }
         try {
             val image = InputImage.fromBitmap(bitmap, 0)
-            faceOnlyDetector.process(image)
+            faceDetector.process(image)
                 .addOnSuccessListener { faces ->
                     val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
                     if (face == null) {
@@ -213,18 +204,20 @@ class EyeTracker {
                         finish(null)
                         return@addOnSuccessListener
                     }
-                    val count = faces.size
                     val bb = face.boundingBox
                     val fw = (bb.width() / w).coerceIn(0f, 1f)
                     val cx = (bb.exactCenterX() / w).coerceIn(0f, 1f)
                     val cy = (bb.exactCenterY() / h).coerceIn(0f, 1f)
-                    val faceOnly = EyeDetection(cx, cy, cx, cy, fw, (bb.height() / h).coerceIn(0f, 1f), false, count)
-                    if (!allowEye || count > 1 || fw < 0.10f || fw > 0.95f) {
-                        lastSide = 0
-                        finish(faceOnly)
-                    } else {
-                        detectEye(image, w, h, refine, count, faceOnly, ::finish)
+                    val fh = (bb.height() / h).coerceIn(0f, 1f)
+                    val eye = if (allowEye && fw >= 0.08f) eyeOf(face, w / 2f) else null
+                    if (eye == null) {
+                        finish(EyeDetection(cx, cy, cx, cy, fw, fh, false, faces.size))
+                        return@addOnSuccessListener
                     }
+                    val first = EyeDetection((eye.x / w).coerceIn(0f, 1f), (eye.y / h).coerceIn(0f, 1f), cx, cy, fw, fh, true, faces.size)
+                    // small face only: look again on a bigger crop for a more exact eye position
+                    val big = if (refine != null && fw < 0.30f) try { refine() } catch (_: Throwable) { null } else null
+                    if (big == null) finish(first) else refineEye(big, bb, w, h, first, ::finish)
                 }
                 .addOnFailureListener {
                     onError(it.message ?: "face detection failed")
@@ -235,87 +228,40 @@ class EyeTracker {
         }
     }
 
-    /** Landmark pass: finds the eye of the main face, then looks again on a bigger crop of the face when it is small. */
-    private fun detectEye(
-        image: InputImage,
-        w: Float,
-        h: Float,
-        refine: (() -> Bitmap?)?,
-        count: Int,
-        fallback: EyeDetection,
-        finish: (EyeDetection?) -> Unit
+    private fun refineEye(
+        big: Bitmap, bb: android.graphics.Rect, w: Float, h: Float, first: EyeDetection, finish: (EyeDetection?) -> Unit
     ) {
-        faceDetector.process(image)
+        val sx = big.width / w
+        val sy = big.height / h
+        val mx = bb.width() * 0.25f
+        val my = bb.height() * 0.25f
+        val x0 = ((bb.left - mx) * sx).toInt().coerceIn(0, big.width - 2)
+        val y0 = ((bb.top - my) * sy).toInt().coerceIn(0, big.height - 2)
+        val x1 = ((bb.right + mx) * sx).toInt().coerceIn(x0 + 1, big.width)
+        val y1 = ((bb.bottom + my) * sy).toInt().coerceIn(y0 + 1, big.height)
+        val crop = try { Bitmap.createBitmap(big, x0, y0, x1 - x0, y1 - y0) } catch (_: Throwable) { null }
+        if (crop == null) {
+            big.recycle()
+            finish(first)
+            return
+        }
+        faceDetector.process(InputImage.fromBitmap(crop, 0))
             .addOnSuccessListener { faces ->
                 val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
-                var result: EyeDetection? = null
-                if (face != null) {
-                    val eye = eyeOf(face, w / 2f)
-                    val bb = face.boundingBox
-                    if (eye != null) {
-                        result = EyeDetection(
-                            (eye.x / w).coerceIn(0f, 1f), (eye.y / h).coerceIn(0f, 1f),
-                            (bb.exactCenterX() / w).coerceIn(0f, 1f), (bb.exactCenterY() / h).coerceIn(0f, 1f),
-                            (bb.width() / w).coerceIn(0f, 1f), (bb.height() / h).coerceIn(0f, 1f), true, count
-                        )
-                    }
-                    // Stage 2: look for the eye again inside the face box, on a bigger picture
-                    if (result != null && refine != null && bb.width() / w < 0.35f) {
-                        val big = try { refine() } catch (_: Throwable) { null }
-                        if (big != null) {
-                            val sx = big.width / w
-                            val sy = big.height / h
-                            val mx = bb.width() * 0.25f
-                            val my = bb.height() * 0.25f
-                            val x0 = ((bb.left - mx) * sx).toInt().coerceIn(0, big.width - 2)
-                            val y0 = ((bb.top - my) * sy).toInt().coerceIn(0, big.height - 2)
-                            val x1 = ((bb.right + mx) * sx).toInt().coerceIn(x0 + 1, big.width)
-                            val y1 = ((bb.bottom + my) * sy).toInt().coerceIn(y0 + 1, big.height)
-                            val crop = try {
-                                Bitmap.createBitmap(big, x0, y0, x1 - x0, y1 - y0)
-                            } catch (_: Throwable) {
-                                null
-                            }
-                            if (crop == null) {
-                                big.recycle()
-                                finish(result)
-                                return@addOnSuccessListener
-                            }
-                            val first = result
-                            faceDetector.process(InputImage.fromBitmap(crop, 0))
-                                .addOnSuccessListener { faces2 ->
-                                    val f2 = faces2.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
-                                    val e2 = if (f2 != null) eyeOf(f2, crop.width / 2f) else null
-                                    if (e2 != null) {
-                                        finish(
-                                            first.copy(
-                                                eyeX = ((x0 + e2.x) / big.width).coerceIn(0f, 1f),
-                                                eyeY = ((y0 + e2.y) / big.height).coerceIn(0f, 1f)
-                                            )
-                                        )
-                                    } else {
-                                        finish(first)
-                                    }
-                                }
-                                .addOnFailureListener { finish(first) }
-                                .addOnCompleteListener {
-                                    crop.recycle()
-                                    big.recycle()
-                                }
-                            return@addOnSuccessListener
-                        }
-                    }
-                }
-                finish(result ?: fallback)
+                val eye = if (face != null) eyeOf(face, crop.width / 2f) else null
+                finish(if (eye == null) first else first.copy(
+                    eyeX = ((x0 + eye.x) / big.width).coerceIn(0f, 1f),
+                    eyeY = ((y0 + eye.y) / big.height).coerceIn(0f, 1f)
+                ))
             }
-            .addOnFailureListener { finish(fallback) }
+            .addOnFailureListener { finish(first) }
+            .addOnCompleteListener {
+                crop.recycle()
+                big.recycle()
+            }
     }
 
     fun close() {
-        try {
-            faceOnlyDetector.close()
-        } catch (_: Throwable) {
-        }
         try {
             faceDetector.close()
         } catch (_: Throwable) {

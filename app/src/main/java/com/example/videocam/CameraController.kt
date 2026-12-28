@@ -2279,7 +2279,12 @@ class CameraController(
         } else {
             smValid = false
         }
-        val a = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
+        val full = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
+        val a = if (cfg.mode == 0 && zoom > 1f && (Build.VERSION.SDK_INT < 30 || cfg.zoomMethod != 0)) {
+            val zw = (full.width() / zoom).toInt()
+            val zh = (full.height() / zoom).toInt()
+            Rect((full.width() - zw) / 2, (full.height() - zh) / 2, (full.width() + zw) / 2, (full.height() + zh) / 2)
+        } else full
         val sensor = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
         val x: Float
         val y: Float
@@ -2310,7 +2315,9 @@ class CameraController(
         val cx = left + (x * cw).toInt()
         val cy = top + (y * chh).toInt()
         // face stage: a box about the size of the face; eye stage: a smaller box on the eye inside the face
-        val half = (a.width() * sizeFrac.coerceIn(0.03f, 0.40f) / 2f).toInt()
+        // sizeFrac is a share of the preview's width, which is the sensor's short side in portrait
+        val across = if ((sensor - displayDegrees() + 360) % 180 == 90) chh else cw
+        val half = (across * sizeFrac.coerceIn(0.03f, 0.60f) / 2f).toInt()
         val r = Rect(
             max(cx - half, a.left), max(cy - half, a.top),
             min(cx + half, a.right - 1), min(cy + half, a.bottom - 1)

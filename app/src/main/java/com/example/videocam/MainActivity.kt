@@ -6041,7 +6041,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val gap = if (thermal >= 3) 1000L else if (thermal >= 2) 400L else if (accurate) (if (cam.recording || eyeFaceStreak > 0) 60L else 200L) else 300L // no face in view: scan slowly (cooler standby)
         if (now - lastEyeMs < gap || eyeTracker.isBusy) return
         lastEyeMs = now
-        val w = 320
+        val w = 480
         val h = (w.toFloat() * tv.height / tv.width).toInt().coerceAtLeast(2)
         val bmp = try {
             Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { PreviewGrab.fill(tv, it) }
@@ -6079,7 +6079,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 // don't wait for the 250 ms UI tick while the face is being confirmed
                 if (eyeFaceStreak <= 3) { ui.removeCallbacks(eyeKick); ui.postDelayed(eyeKick, 70L) }
                 val faceBox = (det.faceW * 0.8f).coerceIn(0.08f, 0.35f)
-                if (det.hasEye && eyeLensOk && det.faceCount == 1 && eyeFaceStreak > 3) {
+                if (det.hasEye && eyeLensOk && eyeFaceStreak > 3) {
                     // person check for the eye radial blur: this same eye-AF detection in 10 consecutive frames, barely moving
                     val person = personConfirm.push(det.faceCx, det.faceCy, det.faceW)
                     // Face AF first (a big, steady target); once the eye has settled, a small box on the eye.
@@ -6088,7 +6088,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     cam.noteEyeBox(ex, ey)
                     cam.noteEye(if (person) ex else -1f, ey) // eye radial blur is photo-only now (video recorder no longer blurs)
                     eyeStable = if (eyeFilter.speed() < 0.12f) eyeStable + 1 else 0
-                    cam.setEyeFocus(ex, ey, maxOf(0.04f, det.faceW * 0.45f))
+                    cam.setEyeFocus(ex, ey, det.faceW * 0.28f)
                 } else {
                     // Eye AF off (ultrawide, more than 1 face, face too small / large, or not yet 3 frames): Face AF only.
                     // The eye radial blur still has a target: the eye line of a single steady face (a little above its centre).
@@ -6102,14 +6102,15 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     cam.setEyeFocus(det.faceCx, det.faceCy, faceBox)
                 }
             } else {
-                // no face: Eye AF off at once, and it needs 3 new frames with a face before it comes back
+                // up to 3 missed frames (blink, turned head) keep the eye and its focus box
+                if (++eyeMisses <= 3 && eyeFaceStreak > 3) return@detect
                 eyeFaceStreak = 0
                 personConfirm.reset()
                 eyeView.hide()
                 eyeFilter.reset()
                 eyeStable = 0
                 cam.mlFaceCount = 0
-                if (++eyeMisses >= 3) cam.clearEyeFocus()
+                if (eyeMisses >= 3) cam.clearEyeFocus()
             }
         }
     }
