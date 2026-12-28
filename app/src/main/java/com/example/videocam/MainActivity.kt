@@ -1563,6 +1563,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun setLog(id: Int) {
         if (id > 0 && cfg.openGate && cfg.mode == 0) { toast("LOG is off in open gate"); return }
         cfg.logId = id
+        if (id > 0) explainLogOnce()
         cfgDirty = true
         store.save("last", cfg)
         if (id > 0) getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("log_last", id).apply()
@@ -1572,6 +1573,25 @@ class MainActivity : Activity(), CameraController.Callbacks {
         applyBwLook()
         toast(if (id == 0) "LOG off" else "${Look.FILTER_NAMES[id]} on")
         refreshUi()
+    }
+
+    private fun explainLogOnce() {
+        val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
+        if (ui.getBoolean("log_note_seen", false)) return
+        ui.edit().putBoolean("log_note_seen", true).apply()
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Before you use LOG")
+            .setMessage(listOf(
+                "LOG makes the picture flat and grey on purpose, so that you can colour grade it later.",
+                "8-bit video does not need LOG. Here it only gives you a base for some light colour grading.",
+                "LOG cannot bring back colours or dynamic range that an 8-bit recording never captured.",
+                "LOG works well only with 10-bit video, which has far finer tone steps to stretch.",
+                "Heavy grading on 8-bit LOG can cause banding in skies and walls, and more noise in shadows.",
+                "Photos are the same: 8-bit LOG gives only slight editing flexibility. Use RAW for real latitude.",
+                "For a finished result straight from the camera, leave LOG off."
+            ).joinToString("\n\n") { "•  $it" })
+            .setPositiveButton("Got it", null)
+            .show()
     }
 
     private fun coloursText() = if (cfg.logId > 0) Look.FILTER_NAMES[cfg.logId] else "Off"
@@ -2616,7 +2636,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             f.translationZ = dp(10).toFloat()
             f.x = x.toFloat(); f.y = y.toFloat()
         }
-        if (!isPortrait()) (defaultPlan ?: computePlan().also { defaultPlan = it })["toolMore"]?.let { x0 = it[0]; y0 = it[1] }
+        // same spot on every lens: taken from the default plan, not from whatever space this lens leaves free
+        (defaultPlan ?: computePlan().also { defaultPlan = it })["toolMore"]?.let { x0 = it[0]; y0 = it[1] }
         place(gear, x0, y0)
         frames.firstOrNull { it.key == "toolFast" && it.visibility == View.VISIBLE }?.let { place(it, x0 + gw + gap, y0) }
         val rows = ((y0 - top) / (h + gap)).coerceAtLeast(1)
@@ -3880,15 +3901,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
         },
         "Colours: ${coloursText()}" to { pickColour() },
-        "LUT with LOG: ${if (cfg.lutPreviewOnly) "Preview only" else "In the file"}" to {
-            choose("LUT while LOG is on", listOf("In the file: saved with the LUT's look", "Preview only: the file stays flat log")) {
-                cfg.lutPreviewOnly = it == 1
-                cfgDirty = true
-                store.save("last", cfg)
-                if (cfg.mode == 0) streamChanged() else applyLive()
-                applyBwLook()
-            }
-        },
         "Noise reduction: ${if (cfg.nrOff) "Off" else if (cfg.videoNr == 1) "Standard" else "High"}" to {
             choose("Noise reduction", listOf("Off (sharpest, most noise)", "Standard (lighter)", "High quality (smoothest)")) {
                 cfg.nrOff = it == 0
@@ -4201,15 +4213,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
         },
         "Colours: ${coloursText()}" to { pickColour() },
-        "LUT with LOG: ${if (cfg.lutPreviewOnly) "Preview only" else "In the file"}" to {
-            choose("LUT while LOG is on", listOf("In the file: saved with the LUT's look", "Preview only: the file stays flat log")) {
-                cfg.lutPreviewOnly = it == 1
-                cfgDirty = true
-                store.save("last", cfg)
-                if (cfg.mode == 0) streamChanged() else applyLive()
-                applyBwLook()
-            }
-        },
         "Noise reduction: ${arrayOf("Off", "Standard", "Heavy")[cfg.photoNr.coerceIn(0, 2)]}" to {
             choose("Noise reduction", listOf("Off (sharpest, most noise)", "Standard (phone default)", "Heavy (smoother, a bit softer)")) {
                 cfg.photoNr = it
@@ -4361,7 +4364,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun showSettings() {
         Menu.show(this, "Settings", listOf(
-            Menu.Section("Capture", listOf("Flash brightness", "JPEG quality", "Highlight-weighted", "ZSL", "Autofocus", "2x method", "Anti-flicker")),
+            Menu.Section("Capture", listOf("Flash brightness", "Double exposure opacity", "Double exposure blend", "JPEG quality", "Highlight-weighted", "ZSL", "Autofocus", "2x method", "Anti-flicker")),
             Menu.Section("Image processing", listOf("Ultra HDR gain map", "Edge enhancement", "Contrast by lens", "Chromatic", "Skin-tone", "Portrait photo model", "Auto LUT")),
             Menu.Section("Screen and controls", listOf("Appearance", "App UI", "Photo preview", "Video preview", "1.4x button", "Histogram", "Load readout", "Haptic")),
             Menu.Section("Privacy", listOf("Location tag")),
@@ -4383,6 +4386,17 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     val levels = listOf(50, 60, 70, 80, 90, 100)
                     choose("Brightness of the photo flash (needs phone support below 100%)", levels.map { "$it%" }) {
                         getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("flash_level", levels[it]).apply()
+                    }
+                },
+                "Double exposure opacity: ${getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("dx_alpha", 50)}%" to {
+                    val levels = listOf(20, 30, 40, 50, 60, 70, 80)
+                    choose("Opacity of the second photo", levels.map { "$it%" }) {
+                        getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("dx_alpha", levels[it]).apply()
+                    }
+                },
+                "Double exposure blend: ${ShotGuides.BLENDS[getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("dx_blend", 0).coerceIn(0, ShotGuides.BLENDS.lastIndex)].first}" to {
+                    choose("Blend type", ShotGuides.BLENDS.map { it.first }) {
+                        getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("dx_blend", it).apply()
                     }
                 },
                 "Appearance" to { Themes.show(this) },
@@ -4455,7 +4469,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun showImageMenu() {
         Menu.show(this, "Image", listOf(
             Menu.Section("Noise reduction", listOf("Noise")),
-            Menu.Section("Colour and tone", listOf("Colours", "LUT with LOG", "Video saturation", "Contrast by lens")),
+            Menu.Section("Colour and tone", listOf("Colours", "Video saturation", "Contrast by lens")),
             Menu.Section("Exposure", listOf("Shutter angle", "Highlight", "Anti-flicker", "Fast moving")),
             Menu.Section("Detail and stability", listOf("Stabilization", "Video stabilization", "Edge", "Chromatic")),
             Menu.Section("Sensor", listOf("Sensor")),
@@ -6000,12 +6014,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private var statusTick = -100
 
     /** Eye autofocus: find the eye on a small copy of the preview, box it in green and point AF at it. */
+    private val eyeKick = Runnable { if (afReady && !cam.analysisPaused) sampleEyes() }
     private fun sampleEyes() {
         if (!::eyeView.isInitialized) return
         val vertical = cam.pointingVertical
         // Face / eye AF only while the focus slider is 40-90% from macro towards infinity (so none for macro or landscapes),
         // none while FOCUS LOCK holds the lens, and none in 1080p 60 portrait video.
-        val noScan = !cam.faceAfGateOpen() || cam.afLocked || !hasWindowFocus() || (cfg.mode == 0 && (cam.portraitHeavy() || cam.superSteadyActive()))
+        val noScan = cam.afLocked || !hasWindowFocus() || (cfg.mode == 0 && (cam.portraitHeavy() || cam.superSteadyActive()))
         if ((!cfg.faceAf && !(cfg.mode == 1 && portraitEye())) || cam.manualFocus || !tv.isAvailable || tv.width <= 0 || vertical || noScan) {
             cam.mlFaceCount = 0
             eyeView.hide()
@@ -6020,10 +6035,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
         cam.mlKitActive = true
         val now = SystemClock.elapsedRealtime()
         // between detections the green box keeps moving along the Kalman prediction (only while Eye AF is on)
-        if (eyeFaceStreak >= 3 && eyeMisses < 3) eyeFilter.predict(now)?.let { eyeView.show(it.first, it.second) }
+        if (eyeFaceStreak > 3 && eyeMisses < 3) eyeFilter.predict(now)?.let { eyeView.show(it.first, it.second) }
         // Accurate and quick while recording video and in photo mode; relaxed in video standby.
         val accurate = cam.recording || cfg.mode == 1
-        val gap = if (thermal >= 3) 1000L else if (thermal >= 2) 400L else if (accurate) (if (cam.recording || eyeFaceStreak > 0) 120L else 400L) else 300L // no face in view: scan slowly (cooler standby)
+        val gap = if (thermal >= 3) 1000L else if (thermal >= 2) 400L else if (accurate) (if (cam.recording || eyeFaceStreak > 0) 60L else 200L) else 300L // no face in view: scan slowly (cooler standby)
         if (now - lastEyeMs < gap || eyeTracker.isBusy) return
         lastEyeMs = now
         val w = 320
@@ -6059,10 +6074,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 eyeMisses = 0
                 cam.mlFaceCount = det.faceCount
                 cam.mlFaceCountAtMs = t
-                // Eye AF turns on only after a face has been seen in 3 frames in a row.
+                // Eye AF turns on once a face has been seen in more than 3 frames in a row.
                 eyeFaceStreak++
+                // don't wait for the 250 ms UI tick while the face is being confirmed
+                if (eyeFaceStreak <= 3) { ui.removeCallbacks(eyeKick); ui.postDelayed(eyeKick, 70L) }
                 val faceBox = (det.faceW * 0.8f).coerceIn(0.08f, 0.35f)
-                if (det.hasEye && eyeLensOk && det.faceCount == 1 && eyeFaceStreak >= 3) {
+                if (det.hasEye && eyeLensOk && det.faceCount == 1 && eyeFaceStreak > 3) {
                     // person check for the eye radial blur: this same eye-AF detection in 10 consecutive frames, barely moving
                     val person = personConfirm.push(det.faceCx, det.faceCy, det.faceW)
                     // Face AF first (a big, steady target); once the eye has settled, a small box on the eye.
@@ -6071,8 +6088,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     cam.noteEyeBox(ex, ey)
                     cam.noteEye(if (person) ex else -1f, ey) // eye radial blur is photo-only now (video recorder no longer blurs)
                     eyeStable = if (eyeFilter.speed() < 0.12f) eyeStable + 1 else 0
-                    if (eyeStable >= 2) cam.setEyeFocus(ex, ey, maxOf(0.04f, det.faceW * 0.45f))
-                    else cam.setEyeFocus(det.faceCx, det.faceCy, faceBox)
+                    cam.setEyeFocus(ex, ey, maxOf(0.04f, det.faceW * 0.45f))
                 } else {
                     // Eye AF off (ultrawide, more than 1 face, face too small / large, or not yet 3 frames): Face AF only.
                     // The eye radial blur still has a target: the eye line of a single steady face (a little above its centre).

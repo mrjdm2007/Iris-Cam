@@ -219,7 +219,7 @@ class EyeTracker {
                     val cx = (bb.exactCenterX() / w).coerceIn(0f, 1f)
                     val cy = (bb.exactCenterY() / h).coerceIn(0f, 1f)
                     val faceOnly = EyeDetection(cx, cy, cx, cy, fw, (bb.height() / h).coerceIn(0f, 1f), false, count)
-                    if (!allowEye || count > 1 || fw < 0.15f || fw > 0.60f) {
+                    if (!allowEye || count > 1 || fw < 0.10f || fw > 0.95f) {
                         lastSide = 0
                         finish(faceOnly)
                     } else {

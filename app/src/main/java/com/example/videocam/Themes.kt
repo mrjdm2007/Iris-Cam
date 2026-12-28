@@ -6,18 +6,19 @@ object Themes {
     // background, surface container, primary (60-30-10: only the accent), secondary (text, icons), tertiary (assists), recording
     private class T(val name: String, val bg: Long, val card: Long, val accent: Long, val second: Long, val third: Long, val rec: Long = 0xFFE53935)
     private val all = listOf(
-        T("Carbon & Tungsten Amber", 0xFF0F0E0D, 0xFF1C1A17, 0xFFF5B041, 0xFFD5C3B0, 0xFFE06D53),
-        T("Bioluminescent Slate", 0xFF0B0F14, 0xFF151D26, 0xFF64D2FF, 0xFF8FA7B8, 0xFFFF6B6B, 0xFFFF6B6B),
-        T("M-Graphite & Signal Red", 0xFF121212, 0xFF1E1E1E, 0xFFE53935, 0xFFE0E0E0, 0xFFFFB300),
         T("Forest Canopy & Sage", 0xFF0E130F, 0xFF18211A, 0xFFA8D5A2, 0xFFBFCBBF, 0xFFE6C280),
         T("Electric Indigo & Lilac", 0xFF110D1A, 0xFF1E182B, 0xFFD0BCFF, 0xFFCCC2DC, 0xFFEFB8C8),
-        T("Digital Citrus & Ink", 0xFF111311, 0xFF1C201C, 0xFFC8F031, 0xFF9FA89F, 0xFFFF7A3D, 0xFFFF7A3D),
         T("Espresso & Cream", 0xFF161210, 0xFF251E1A, 0xFFE8D5B7, 0xFFB59E8C, 0xFFC97A63),
         T("Material Blue", 0xFF101418, 0xFF1C2024, 0xFFA8C7FA, 0xFFBDC7DC, 0xFFD9BDE3),
         T("Material Green", 0xFF101510, 0xFF1C211C, 0xFF9CD49F, 0xFFB9CCB5, 0xFFA1CED5),
         T("Material Red", 0xFF1A1110, 0xFF271D1C, 0xFFFFB4AB, 0xFFE7BDB8, 0xFFDFC38C),
         T("Material Yellow", 0xFF17130B, 0xFF231F17, 0xFFE8C26C, 0xFFD8C4A0, 0xFFB0CFAA),
-        T("Material Teal", 0xFF0E1514, 0xFF1A2120, 0xFF80D5D0, 0xFFB0CCC9, 0xFFB1C8E8)
+        T("Material Teal", 0xFF0E1514, 0xFF1A2120, 0xFF80D5D0, 0xFFB0CCC9, 0xFFB1C8E8),
+        T("Sakura Rose", 0xFF1A1114, 0xFF261D20, 0xFFFFB1C8, 0xFFE3BDC6, 0xFFEFBD94),
+        T("Sunset Coral", 0xFF1A110F, 0xFF271D1B, 0xFFFFB59A, 0xFFE7BDB0, 0xFFD6C68D),
+        T("Olive Grove", 0xFF12140C, 0xFF1E2018, 0xFFBACF80, 0xFFC3C9A9, 0xFFA0D0C4),
+        T("Ocean Cyan", 0xFF0F1416, 0xFF1B2023, 0xFF86D2E6, 0xFFB2CBD2, 0xFFBDC5EB),
+        T("Orchid Plum", 0xFF161217, 0xFF231E23, 0xFFEBB5FF, 0xFFD2C0D7, 0xFFF5B7B3)
     )
     private fun mix(a: Int, b: Int, t: Float): Int {
         fun ch(s: Int) = (((a shr s) and 255) * (1 - t) + ((b shr s) and 255) * t).toInt() shl s
@@ -25,8 +26,13 @@ object Themes {
     }
     val names get() = all.map { it.name }
     private fun prefs(c: Context) = c.getSharedPreferences("theme", Context.MODE_PRIVATE)
-    fun current(c: Context) = prefs(c).getInt("id2", 6).coerceIn(0, all.size - 1)
-    fun save(c: Context, i: Int) { prefs(c).edit().putInt("id2", i).commit() }
+    fun current(c: Context): Int {
+        val p = prefs(c)
+        if (p.contains("id3")) return p.getInt("id3", 2).coerceIn(0, all.size - 1)
+        // old list position -> new position; removed themes fall back to Espresso & Cream
+        return mapOf(3 to 0, 4 to 1, 6 to 2, 7 to 3, 8 to 4, 9 to 5, 10 to 6, 11 to 7)[p.getInt("id2", 6)] ?: 2
+    }
+    fun save(c: Context, i: Int) { prefs(c).edit().putInt("id3", i).commit() }
     fun load(c: Context) = all[current(c)].let {
         Ui.ACCENT = it.accent.toInt(); Ui.ON_ACCENT = it.bg.toInt(); Ui.BG = it.bg.toInt(); Ui.BAR = it.card.toInt()
         Ui.CARD = it.card.toInt(); Ui.TILE = mix(Ui.CARD, it.second.toInt(), 0.08f); Ui.STROKE = mix(Ui.CARD, it.second.toInt(), 0.18f)

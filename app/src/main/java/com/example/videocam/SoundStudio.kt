@@ -85,14 +85,15 @@ object SoundStudio {
         settings = AudioSettings(
             p.getBoolean("on", false),
             if (saved?.size == AudioDsp.FREQS.size) saved.toFloatArray() else FloatArray(AudioDsp.FREQS.size),
-            p.getFloat("gain", 0f), p.getFloat("ceiling", -1f), p.getInt("lowcut", 0), p.getFloat("gate", -90f)
+            p.getFloat("gain", 0f), p.getFloat("ceiling", -1f), p.getInt("lowcut", 0), p.getFloat("gate", -90f),
+            p.getInt("hum", 0), p.getInt("comp", 0)
         )
     }
 
     fun save(c: Context, s: AudioSettings) {
         settings = s
         prefs(c).edit().putBoolean("on", s.enabled).putString("bands", s.bands.joinToString(","))
-            .putFloat("gain", s.gainDb).putFloat("ceiling", s.ceilingDb).putInt("lowcut", s.lowCutHz).putFloat("gate", s.gateDb).apply()
+            .putFloat("gain", s.gainDb).putFloat("ceiling", s.ceilingDb).putInt("lowcut", s.lowCutHz).putFloat("gate", s.gateDb).putInt("hum", s.humHz).putInt("comp", s.compressor).apply()
     }
 
     private fun slider(c: Context, col: LinearLayout, min: Int, max: Int, value: Int, label: (Int) -> String, set: (Int) -> Unit) {
@@ -119,7 +120,6 @@ object SoundStudio {
         var entered = false // the entrance plays once, not after every popup
         FullPage.show(a, "Sound studio") { col, dlg ->
             val s = settings
-            inputRows().forEach { (label, action) -> col.addView(FullPage.row(a, label, action)) }
             val rows = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
             col.addView(rows)
             var previous = s.bands.copyOf()
@@ -164,6 +164,28 @@ object SoundStudio {
                 slider(a, level, -12, 0, now.ceilingDb.roundToInt(), { "Hard peak ceiling: $it dBFS" }) { save(a, settings.copy(enabled = true, ceilingDb = it.toFloat())) }
                 slider(a, level, 0, 20, now.lowCutHz / 10, { if (it == 0) "Low cut: Off" else "Low cut: ${it * 10} Hz" }) { save(a, settings.copy(enabled = true, lowCutHz = it * 10)) }
                 slider(a, level, -90, -30, now.gateDb.roundToInt(), { if (it <= -90) "Noise gate: Off" else "Noise gate: below $it dBFS" }) { save(a, settings.copy(enabled = true, gateDb = it.toFloat())) }
+                fun choices(box: LinearLayout, title: String, names: List<String>, values: List<Int>, value: Int, set: (Int) -> Unit) {
+                    box.addView(FullPage.text(a, title, 13f).apply { setPadding(0, dp(8), 0, dp(6)) })
+                    val r = LinearLayout(a)
+                    names.forEachIndexed { i, n ->
+                        val on = values[i] == value
+                        r.addView(Ui.text(a, n, 13f, if (on) Ui.ON_ACCENT else Ui.TEXT, bold = true).apply {
+                            gravity = Gravity.CENTER
+                            setPadding(0, dp(10), 0, dp(10))
+                            background = Ui.surface(a, if (on) Ui.ACCENT else Ui.TILE, 20f)
+                            setOnClickListener { set(values[i]); draw(false) }
+                        }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
+                    }
+                    box.addView(r)
+                }
+                val clean = section("Clean-up")
+                choices(clean, "Mains hum removal (India: 50 Hz)", listOf("Off", "50 Hz", "60 Hz"), listOf(0, 50, 60), now.humHz) {
+                    save(a, settings.copy(enabled = true, humHz = it))
+                }
+                choices(clean, "Compressor: evens out quiet and loud sounds", listOf("Off", "Light", "Medium", "Strong"), listOf(0, 1, 2, 3), now.compressor) {
+                    save(a, settings.copy(enabled = true, compressor = it))
+                }
+                rows.addView(FullPage.row(a, "Reset sound settings") { save(a, AudioSettings()); draw(false) })
                 if (animateAll) Fx.stagger(rows, 70)
             }
             draw(!entered)

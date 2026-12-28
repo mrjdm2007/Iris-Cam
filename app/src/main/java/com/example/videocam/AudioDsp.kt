@@ -13,7 +13,9 @@ data class AudioSettings(
     val gainDb: Float = 0f,
     val ceilingDb: Float = -1f,
     val lowCutHz: Int = 0,
-    val gateDb: Float = -90f   // -90 = gate off
+    val gateDb: Float = -90f,  // -90 = gate off
+    val humHz: Int = 0,        // 0 = off, else mains frequency to notch out
+    val compressor: Int = 0    // 0 = off, 1..3 = light to strong
 )
 
 /**
@@ -69,6 +71,18 @@ class AudioDsp(private val rate: Int) {
             (-2.0 * cos(w) / a0).toFloat(), ((1.0 - alpha / a) / a0).toFloat())
     }
 
+    private fun notch(f: Int): Biquad {
+        val w = 2.0 * Math.PI * f / rate
+        val alpha = sin(w) / (2.0 * 12.0)
+        val a0 = 1.0 + alpha
+        val c = (-2.0 * cos(w) / a0).toFloat()
+        return Biquad((1.0 / a0).toFloat(), c, (1.0 / a0).toFloat(), c, ((1.0 - alpha) / a0).toFloat())
+    }
+
+    private var level = 0f
+    private val compAttack = 1f - exp(-1.0 / (0.008 * rate)).toFloat()
+    private val compRelease = 1f - exp(-1.0 / (0.2 * rate)).toFloat()
+
     private fun highPass(f: Int): Biquad {
         val w = 2.0 * Math.PI * f / rate
         val alpha = sin(w) / (2.0 * 0.7071)
@@ -82,6 +96,7 @@ class AudioDsp(private val rate: Int) {
         current = s
         val list = ArrayList<Biquad>()
         if (s.lowCutHz > 0) list.add(highPass(s.lowCutHz))
+        if (s.humHz > 0) for (h in 1..3) list.add(notch(s.humHz * h))
         for (i in FREQS.indices) if (abs(s.bands[i]) >= 0.25f) list.add(peaking(FREQS[i], s.bands[i]))
         filters = list.toTypedArray()
         gain = db(s.gainDb)
@@ -98,6 +113,14 @@ class AudioDsp(private val rate: Int) {
             envelope = maxOf(abs(x), envelope * gateRelease)
             gateGain += ((if (envelope >= gate) 1f else 0.1f) - gateGain) * gateSlew
             x *= gateGain
+        }
+        val comp = current?.compressor ?: 0
+        if (comp > 0) {
+            val a = abs(x)
+            level += (a - level) * (if (a > level) compAttack else compRelease)
+            val threshold = db(-14f - 4f * comp) // -18 / -22 / -26 dBFS
+            if (level > threshold) x *= (level / threshold).pow(1f / (comp + 1) - 1f) // 2:1 / 3:1 / 4:1
+            x *= db(2f * comp) // make-up gain
         }
         // limiter: turns down at once, recovers over about 120 ms
         val level = abs(x) * limitGain

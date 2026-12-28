@@ -519,7 +519,7 @@ data class Config(
                 afFast = o.optBoolean("afFast", d.afFast),
                 faceAf = if (oldVersion < 7) true else o.optBoolean("faceAf", d.faceAf),
                 shutterAngle = o.optDouble("shutterAngle", 0.0).toFloat(),
-                lutPreviewOnly = o.optBoolean("lutPreviewOnly", false),
+                lutPreviewOnly = false,
                 logId = o.optInt("logId", 0).let { if (it in 43..45) it else 0 },
                 micId = o.optInt("micId", d.micId),
                 audioSource = o.optInt("audioSource", d.audioSource),

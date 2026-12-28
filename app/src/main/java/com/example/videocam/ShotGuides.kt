@@ -25,7 +25,15 @@ class ShotGuides(
     private val act: Activity, private val root: FrameLayout, private val tv: TextureView, private val anchor: View,
     private val cam: CameraController, private val cfg: () -> Config
 ) {
-    companion object { const val PICK = 7341 }
+    companion object {
+        const val PICK = 7341
+        val BLENDS = listOf(
+            "Normal" to android.graphics.BlendMode.SRC_OVER, "Screen" to android.graphics.BlendMode.SCREEN,
+            "Multiply" to android.graphics.BlendMode.MULTIPLY, "Overlay" to android.graphics.BlendMode.OVERLAY,
+            "Soft light" to android.graphics.BlendMode.SOFT_LIGHT, "Lighten" to android.graphics.BlendMode.LIGHTEN,
+            "Darken" to android.graphics.BlendMode.DARKEN, "Add" to android.graphics.BlendMode.PLUS
+        )
+    }
 
     private val prefs = act.getSharedPreferences("iris_ui", Activity.MODE_PRIVATE)
     private fun layer() = ImageView(act).apply { scaleType = ImageView.ScaleType.CENTER_CROP; visibility = View.GONE }
@@ -117,7 +125,7 @@ class ShotGuides(
         val one = first
         if (one == null) {
             first = uri
-            ghost.alpha = 0.4f
+            ghost.alpha = prefs.getInt("dx_alpha", 50) / 100f
             runCatching { decode(uri, 4) }.getOrNull()?.let { ghost.setImageBitmap(it) }
             return
         }
@@ -129,7 +137,10 @@ class ShotGuides(
                 try {
                     val a = decode(one, sample)!!
                     val b = decode(uri, sample)!!
-                    Canvas(a).drawBitmap(b, null, android.graphics.Rect(0, 0, a.width, a.height), Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = 128 })
+                    Canvas(a).drawBitmap(b, null, android.graphics.Rect(0, 0, a.width, a.height), Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                        alpha = prefs.getInt("dx_alpha", 50) * 255 / 100
+                        blendMode = BLENDS[prefs.getInt("dx_blend", 0).coerceIn(0, BLENDS.lastIndex)].second
+                    })
                     b.recycle()
                     save(a, "IRIS_DOUBLE")
                     a.recycle()

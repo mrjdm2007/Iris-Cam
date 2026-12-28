@@ -16,7 +16,7 @@ import kotlin.math.sin
 class GridOverlayView(ctx: Context) : View(ctx) {
 
     companion object {
-        val GRID_NAMES = listOf("Off", "Thirds", "Golden ratio", "Golden spiral", "Center cross", "Diagonals", "4\u00D74", "Fibonacci")
+        val GRID_NAMES = listOf("Off", "Thirds", "Golden ratio", "Golden spiral", "Center cross", "Diagonals", "4\u00D74", "Fibonacci", "Golden triangle", "Rabatment", "Safe area")
                 private const val PHI = 1.618034
     }
 
@@ -114,6 +114,23 @@ class GridOverlayView(ctx: Context) : View(ctx) {
                 seg(c, w, 0f, 0f, h)
             }
             7 -> drawFibonacci(c, w, h)
+            8 -> { // one diagonal, with lines from the other two corners meeting it at right angles
+                seg(c, 0f, h, w, 0f)
+                val d = w * w + h * h
+                val a = w * w / d // foot of the perpendicular from the bottom-right corner
+                val b = h * h / d // foot of the perpendicular from the top-left corner
+                seg(c, w, h, w * a, h * (1 - a))
+                seg(c, 0f, 0f, w * b, h * (1 - b))
+            }
+            9 -> { // rabatment: the short side laid along the long side, from both ends
+                val side = min(w, h)
+                if (w > h) { seg(c, side, 0f, side, h); seg(c, w - side, 0f, w - side, h) }
+                else { seg(c, 0f, side, w, side); seg(c, 0f, h - side, w, h - side) }
+            }
+            10 -> { // 90% action safe and 80% title safe
+                box(c, w * 0.05f, h * 0.05f, w * 0.95f, h * 0.95f)
+                box(c, w * 0.1f, h * 0.1f, w * 0.9f, h * 0.9f)
+            }
             6 -> {
                 for (i in 1..3) {
                     vLine(c, i / 4f, w, h)

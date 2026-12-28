@@ -1,6 +1,13 @@
 package com.example.videocam
 
 import android.graphics.Bitmap
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetectorOptions
+import com.google.mlkit.vision.face.FaceLandmark
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.pow
@@ -15,6 +22,28 @@ object PhotoEyeBlur {
         val t = ((v - e0) / (e1 - e0)).coerceIn(0f, 1f)
         return t * t * (3f - 2f * t)
     }
+
+    /** Eye of the largest face in the upright photo, as fractions of it, or null. Call off the main thread. */
+    fun findEye(src: Bitmap): FloatArray? = runCatching {
+        val k = minOf(1f, 1280f / max(src.width, src.height))
+        val small = Bitmap.createScaledBitmap(src, (src.width * k).toInt(), (src.height * k).toInt(), true)
+        val detector = FaceDetection.getClient(
+            FaceDetectorOptions.Builder().setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+                .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL).setMinFaceSize(0.05f).build()
+        )
+        try {
+            val face = Tasks.await(detector.process(InputImage.fromBitmap(small, 0)), 8, TimeUnit.SECONDS)
+                .maxByOrNull { it.boundingBox.width() * it.boundingBox.height() } ?: return@runCatching null
+            val eyes = listOfNotNull(face.getLandmark(FaceLandmark.LEFT_EYE)?.position, face.getLandmark(FaceLandmark.RIGHT_EYE)?.position)
+            val eye = eyes.minByOrNull { abs(it.x - small.width / 2f) }
+            val x = eye?.x ?: face.boundingBox.exactCenterX()
+            val y = eye?.y ?: (face.boundingBox.top + face.boundingBox.height() * 0.4f)
+            floatArrayOf(x / small.width, y / small.height)
+        } finally {
+            detector.close()
+            if (small !== src) small.recycle()
+        }
+    }.getOrNull()
 
     /** [ex], [ey]: the eye as a fraction of the upright picture (0,0 = top left). Returns a new bitmap, or null if the GPU path failed. */
     fun apply(src: Bitmap, ex: Float, ey: Float): Bitmap? {

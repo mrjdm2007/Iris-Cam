@@ -166,6 +166,7 @@ class CameraController(
         /** Cut-out taken from the live preview just before the shutter (null = segment the photo after the shot). */
         var cutout: CutoutCache.Cutout? = null
         var eye: FloatArray? = null
+        var eyeWanted = false
     }
 
     private class ScenePlan(val expNs: Long, val iso: Int, val frames: Int)
@@ -1549,7 +1550,7 @@ class CameraController(
             }
             pick(b, CaptureRequest.CONTROL_AF_MODE, CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES, modes)
             if (!highSpeed && (chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) > 0) {
-                (afRegion ?: if (cfg.faceAf && !pointingVertical && !portraitHeavy() && !superSteadyActive() && !analysisPaused && faceAfGateOpen()) faceRegion else null)?.let {
+                (afRegion ?: if (cfg.faceAf && !pointingVertical && !portraitHeavy() && !superSteadyActive() && !analysisPaused) faceRegion else null)?.let {
                     b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it))
                 }
             }
@@ -2622,7 +2623,7 @@ class CameraController(
                 )
             )
             if ((chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) > 0) {
-                (afRegion ?: if (cfg.faceAf && !pointingVertical && !portraitHeavy() && !superSteadyActive() && !analysisPaused && faceAfGateOpen()) faceRegion else null)?.let {
+                (afRegion ?: if (cfg.faceAf && !pointingVertical && !portraitHeavy() && !superSteadyActive() && !analysisPaused) faceRegion else null)?.let {
                     b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it))
                 }
             }
@@ -2630,6 +2631,7 @@ class CameraController(
 
         // exposure and flash
         val flash = (capture || flashArm) && flashAvail && cfg.flashMode != 0
+        val forceStrobe = flash && (cfg.flashMode == 1 || flashArm)
         if (photoManualExposure()) {
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
             var ns = cfg.shutterNs()
@@ -2640,7 +2642,7 @@ class CameraController(
             b.set(
                 CaptureRequest.CONTROL_AE_MODE,
                 when {
-                    flash && cfg.flashMode == 1 -> CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH
+                    forceStrobe -> CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH
                     flash && cfg.flashMode == 2 -> CameraMetadata.CONTROL_AE_MODE_ON_AUTO_FLASH
                     else -> CameraMetadata.CONTROL_AE_MODE_ON
                 }
@@ -2648,7 +2650,7 @@ class CameraController(
             b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, effectiveEv())
             if (aeLock && aeLockAvail) b.set(CaptureRequest.CONTROL_AE_LOCK, true)
         }
-        if (capture && flash && cfg.flashMode == 1) b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_SINGLE)
+        if (capture && forceStrobe) b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_SINGLE)
         // below 100%: fixed exposure with a single flash at the chosen strength (100% = the camera's own metered flash)
         if (capture && flash && flashPercent() < 100 && manualSensor) flashStrength()?.let { (key, max) ->
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
@@ -2891,6 +2893,11 @@ class CameraController(
                     }
                     // 3. the light goes to full power and stays on, so there is no flash pulse to mistime
                     ui.onStateChanged()
+                    if (flashPercent() >= 100 || flashStrength() == null) {
+                        // 100%: the torch is far weaker than the real flash pulse, so fire the metered strobe
+                        fireStrobe(s, allowHighIso)
+                        return
+                    }
                     flashFull = true
                     updateRepeating()
                     handler.postDelayed({
@@ -2908,6 +2915,28 @@ class CameraController(
             handler.postDelayed(poll, 150L)
         }, 220L)
     }
+    /** Focus light off, AE pre-capture meters the flash, then the still fires it at full power. */
+    private fun fireStrobe(s: CameraCaptureSession, allowHighIso: Boolean) {
+        flashPreLight = false
+        flashArm = true
+        updateRepeating()
+        try {
+            val b = buildPhotoPreview() ?: throw IllegalStateException("no preview")
+            applyPhotoControls(b, false)
+            b.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_START)
+            s.capture(b.build(), null, handler)
+        } catch (_: Exception) {
+        }
+        val deadline = SystemClock.elapsedRealtime() + 1800L
+        handler.postDelayed(object : Runnable {
+            override fun run() {
+                val ready = aeStateNow == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED || aeStateNow == CaptureResult.CONTROL_AE_STATE_CONVERGED
+                if (!ready && SystemClock.elapsedRealtime() < deadline) { handler.postDelayed(this, 60L); return }
+                doCapture(allowHighIso)
+            }
+        }, 350L)
+    }
+
     @Volatile private var flashShot: Pair<Long, Int>? = null // exposure and ISO for the bright light
     @Volatile private var flashFull = false
 
@@ -3215,11 +3244,12 @@ class CameraController(
             sh.eight = tv.context.getSharedPreferences("iris_ui", Context.MODE_PRIVATE).getBoolean("photo8", false)
             sh.logId = if (cfg.sensorOutput) 0 else cfg.logInFile(cfg.filterId)
             sh.iso = if (bracket != null) bracket.iso[hdrRefIndex(bracket.exp.size)] else if (photoManualExposure()) cfg.iso else liveIso
+            sh.eyeWanted = cfg.mode == 1 && (cfg.eyeRadialBlur || eyeAuto)
             if (cfg.eyeRadialBlur && cfg.mode == 1 && eyeNx >= 0f && SystemClock.elapsedRealtime() - eyeAtMs < 4_000L) sh.eye = floatArrayOf(eyeNx, eyeNy)
             if (eyeAuto && cfg.mode == 1) {
                 sh.autoPortraitConfirmed = false; sh.bokehEnhancement = false // eye radial only: no subject models
                 if (SystemClock.elapsedRealtime() - boxAtMs < 1_500L) sh.eye = floatArrayOf(boxX, boxY)
-                else { sh.eye = null; handler.post { ui.onMessage("No eye found: photo saved without eye blur") } }
+                else sh.eye = null
             }
             if (bracket != null && bracket.exp.size >= 2) {
                 val rIdx = hdrRefIndex(bracket.exp.size)
@@ -3440,7 +3470,7 @@ class CameraController(
         // Subtle GPU denoise and detail recovery for photos already using an effect pipeline.
         if (!sh.fast && ((sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
             sh.bw || sh.photoLook != 0 || sh.backgroundColorShift ||
-            sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh) || sh.eye != null)) {
+            sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh) || sh.eyeWanted)) {
             // Portraits: no denoise (it smoothed skin and made the face look soft) and a firmer detail pass instead.
             val portraitShot = sh.portraitPhotoMode || sh.bokehEnhancement || autoPortraitSubject(sh)
             val detailed = PhotoGpuProcessor.enhanceDetails(out, 0f, if (portraitShot) 0.24f else 0.12f)
@@ -3472,10 +3502,14 @@ class CameraController(
             if (blurred != null) { out.recycle(); out = blurred }
             else handler.post { ui.onMessage("Portrait Photo Mode could not detect a clear subject; saved without blur.") }
         }
-        sh.eye?.let { e -> // photo-only eye radial blur (gentle, centred on the eye)
-            val eb = runCatching { PhotoEyeBlur.apply(out, e[0], e[1]) }.getOrNull()
-            if (eb != null) { out.recycle(); out = eb }
-            else handler.post { ui.onMessage("Eye radial blur could not run on this photo") }
+        if (sh.eyeWanted) { // photo-only eye radial blur, centred on the eye found in this very photo
+            val e = PhotoEyeBlur.findEye(out) ?: sh.eye
+            if (e == null) handler.post { ui.onMessage("No face found: photo saved without eye blur") }
+            else {
+                val eb = runCatching { PhotoEyeBlur.apply(out, e[0], e[1]) }.getOrNull()
+                if (eb != null) { out.recycle(); out = eb }
+                else handler.post { ui.onMessage("Eye radial blur could not run on this photo") }
+            }
         }
         if (sh.backgroundColorShift) {
             val shifted = runCatching {
@@ -3526,7 +3560,7 @@ class CameraController(
     }
 
     /** True when the shot has any look, profile, colour or portrait effect that has to be rendered into the pixels. */
-    private fun needsPixelWork(sh: Shot): Boolean = sh.eight || sh.eye != null ||
+    private fun needsPixelWork(sh: Shot): Boolean = sh.eight || sh.eyeWanted ||
         sh.logId > 0 || (sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
             sh.rgbRed != 100 || sh.rgbGreen != 100 || sh.rgbBlue != 100 ||
             sh.bw || sh.photoLook != 0 || sh.backgroundColorShift || ToneFx.purk() > 0 || ToneFx.roll() > 0 ||
