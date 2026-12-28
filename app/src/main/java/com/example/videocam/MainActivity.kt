@@ -87,7 +87,7 @@ import kotlin.math.roundToInt
 
 class MainActivity : Activity(), CameraController.Callbacks {
 
-    class Readout(val box: LinearLayout, val value: TextView)
+    private class Readout(val box: LinearLayout, val value: TextView)
 
     companion object {
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
@@ -106,44 +106,44 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val JPEGQ = listOf(100, 97, 95, 92, 90, 85)
     }
 
-    lateinit var store: Store
+    private lateinit var store: Store
     lateinit var cfg: Config
     lateinit var cam: CameraController
     // For logical camera ID 5, Camera2 reports which physical sensor is currently active.
-    var activeCalibrationLensId: String? = null
+    private var activeCalibrationLensId: String? = null
 
-    lateinit var root: FrameLayout
-    lateinit var transitionCover: View
-    var transitionStartedAt = 0L
-    val finishCameraTransition = Runnable {
+    private lateinit var root: FrameLayout
+    private lateinit var transitionCover: View
+    private var transitionStartedAt = 0L
+    private val finishCameraTransition = Runnable {
         if (::transitionCover.isInitialized) transitionCover.animate().alpha(0f).setDuration((180 * Themes.speed).toLong())
             .withEndAction { transitionCover.visibility = View.GONE; transitionCover.alpha = 1f }.start()
     }
     lateinit var tv: TextureView
-    lateinit var falseView: ImageView
-    lateinit var peakView: ImageView
-    lateinit var eyeView: EyeBoxView
+    private lateinit var falseView: ImageView
+    private lateinit var peakView: ImageView
+    private lateinit var eyeView: EyeBoxView
     lateinit var smartFocus: SmartFocus
-    lateinit var shotGuides: ShotGuides
-    var pendingQ14Exit = false
-    val eyeFilter = EyeKalman()
-    var eyeStable = 0
-    lateinit var dropView: TextView
-    var dropCount = 0
-    val eyeTracker by lazy { EyeTracker() }
-    var lastEyeMs = 0L
-    var lastEyeErrorMs = -60_000L
-    var eyeFaceStreak = 0
-    val personConfirm = PersonConfirm()
-    lateinit var tPortrait: TextView
-    lateinit var tLut: TextView
-    lateinit var logChip: TextView
-    lateinit var audioAlert: TextView
-    lateinit var tHdr: TextView
-    lateinit var tPreview: TextView
-    lateinit var lockChip: TextView
-    lateinit var statsView: TextView
-    val statsTick = object : Runnable {
+    private lateinit var shotGuides: ShotGuides
+    private var pendingQ14Exit = false
+    private val eyeFilter = EyeKalman()
+    private var eyeStable = 0
+    private lateinit var dropView: TextView
+    private var dropCount = 0
+    private val eyeTracker by lazy { EyeTracker() }
+    private var lastEyeMs = 0L
+    private var lastEyeErrorMs = -60_000L
+    private var eyeFaceStreak = 0
+    private val personConfirm = PersonConfirm()
+    private lateinit var tPortrait: TextView
+    private lateinit var tLut: TextView
+    private lateinit var logChip: TextView
+    private lateinit var audioAlert: TextView
+    private lateinit var tHdr: TextView
+    private lateinit var tPreview: TextView
+    private lateinit var lockChip: TextView
+    private lateinit var statsView: TextView
+    private val statsTick = object : Runnable {
         override fun run() {
             updateStats()
             watchPreview()
@@ -151,13 +151,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
             ui.postDelayed(this, 1000L)
         }
     }
-    var slowMark = 0L
-    var slowAt = 0L
-    var liveMark = 0L
-    var liveAt = 0L
+    private var slowMark = 0L
+    private var slowAt = 0L
+    private var liveMark = 0L
+    private var liveAt = 0L
 
     /** Restarts the camera if the preview has been still for 3 seconds. */
-    fun watchPreview() {
+    private fun watchPreview() {
         val now = SystemClock.elapsedRealtime()
         // a gap in the ticks means the app was in the background, so start counting again
         if (previewFrameNo != liveMark || now - slowAt > 2000 || cam.recording || cam.busy || !tv.isAvailable || !hasWindowFocus()) {
@@ -170,12 +170,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    var swap: ImageView? = null
-    var readyNo = 0
-    var readyFrame = 0L
+    private var swap: ImageView? = null
+    private var readyNo = 0
+    private var readyFrame = 0L
 
     /** Holds a blurred copy of the last picture over a mode or lens switch, then fades into the new one. */
-    fun smoothSwitch(label: String, change: () -> Unit) {
+    private fun smoothSwitch(label: String, change: () -> Unit) {
         if (swap != null) return // one switch at a time: fast repeated taps can't stack camera restarts
         val w = tv.width
         val h = tv.height
@@ -222,7 +222,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Writes the state to logcat whenever the preview falls under 10 fps, to find the cause of stalls. */
-    fun logSlowPreview() {
+    private fun logSlowPreview() {
         val now = SystemClock.elapsedRealtime()
         val fps = (previewFrameNo - slowMark) * 1000f / (now - slowAt).coerceAtLeast(1)
         if (now - slowAt < 2000 && fps < 10f) android.util.Log.w("IrisCam", "SLOW preview %.1f fps: exposure=%d ms iso=%d mode=%d %dp@%d rec=%b busy=%b manual=%b wifiMon=%b btMon=%b thermal=%d".format(
@@ -233,17 +233,17 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** LUT preview button (video only): the preview shows the look only while this is on. Recording always has the look. */
-    var lutPreviewOn = false
-    val cutoutSeg by lazy { StandbyCutout() }
-    var cutoutFaceMs = 0L
-    var previewFrameNo = 0L
-    lateinit var histView: HistogramView
-    var histBmp: Bitmap? = null
-    val histPx = IntArray(64 * 36)
-    fun histogramOn(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("histogram", true)
+    private var lutPreviewOn = false
+    private val cutoutSeg by lazy { StandbyCutout() }
+    private var cutoutFaceMs = 0L
+    private var previewFrameNo = 0L
+    private lateinit var histView: HistogramView
+    private var histBmp: Bitmap? = null
+    private val histPx = IntArray(64 * 36)
+    private fun histogramOn(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("histogram", true)
 
     // Gravity direction: Face AF / Eye AF are off while the phone points (nearly) straight up or down.
-    val gravityListener = object : SensorEventListener {
+    private val gravityListener = object : SensorEventListener {
         override fun onSensorChanged(e: SensorEvent) {
             if (!::cam.isInitialized) return
             val g = Math.sqrt((e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2]).toDouble()).toFloat()
@@ -255,147 +255,147 @@ class MainActivity : Activity(), CameraController.Callbacks {
         override fun onAccuracyChanged(s: Sensor?, a: Int) {}
     }
 
-    var eyeMisses = 0
-    lateinit var falseLegend: TextView
-    lateinit var grid: GridOverlayView
-    lateinit var previewBlink: View
+    private var eyeMisses = 0
+    private lateinit var falseLegend: TextView
+    private lateinit var grid: GridOverlayView
+    private lateinit var previewBlink: View
     lateinit var slider: VerticalSlider
     lateinit var zoomSlider: ZoomSlider
     lateinit var expSlider: ZoomSlider
-    lateinit var tFast: TextView
-    lateinit var aeButton: android.widget.ImageView
-    lateinit var timecode: TextView
-    lateinit var statusText: TextView
-    lateinit var warn: TextView
-    lateinit var smartIsoWarning: TextView
-    lateinit var lockText: TextView
-    lateinit var countdownText: TextView
-    lateinit var meter: ProgressBar
-    lateinit var recBtn: View
-    lateinit var thumb: ImageView
-    lateinit var focusMark: View
-    lateinit var editPanel: LinearLayout
-    lateinit var panelSizeLabel: TextView
-    lateinit var panelSizeSlider: SeekBar
-    var selectedFrame: DragFrame? = null
-    lateinit var rackPanel: LinearLayout
-    lateinit var rackTargetLabel: TextView
-    lateinit var sharedRackA: TextView
-    lateinit var sharedRackB: TextView
-    lateinit var sharedRackRun: TextView
-    lateinit var sharedRackTime: TextView
-    var rackTarget = 0
-    lateinit var toolsCol: LinearLayout
-    lateinit var modeChip: TextView
-    lateinit var zA: TextView
-    lateinit var zB: TextView
-    lateinit var eA: TextView
-    lateinit var eB: TextView
-    lateinit var aChip: TextView
-    lateinit var bChip: TextView
+    private lateinit var tFast: TextView
+    private lateinit var aeButton: android.widget.ImageView
+    private lateinit var timecode: TextView
+    private lateinit var statusText: TextView
+    private lateinit var warn: TextView
+    private lateinit var smartIsoWarning: TextView
+    private lateinit var lockText: TextView
+    private lateinit var countdownText: TextView
+    private lateinit var meter: ProgressBar
+    private lateinit var recBtn: View
+    private lateinit var thumb: ImageView
+    private lateinit var focusMark: View
+    private lateinit var editPanel: LinearLayout
+    private lateinit var panelSizeLabel: TextView
+    private lateinit var panelSizeSlider: SeekBar
+    private var selectedFrame: DragFrame? = null
+    private lateinit var rackPanel: LinearLayout
+    private lateinit var rackTargetLabel: TextView
+    private lateinit var sharedRackA: TextView
+    private lateinit var sharedRackB: TextView
+    private lateinit var sharedRackRun: TextView
+    private lateinit var sharedRackTime: TextView
+    private var rackTarget = 0
+    private lateinit var toolsCol: LinearLayout
+    private lateinit var modeChip: TextView
+    private lateinit var zA: TextView
+    private lateinit var zB: TextView
+    private lateinit var eA: TextView
+    private lateinit var eB: TextView
+    private lateinit var aChip: TextView
+    private lateinit var bChip: TextView
 
-    lateinit var formatChip: TextView
-    lateinit var imageChip: TextView
-    lateinit var filtersChip: TextView
-    lateinit var gridChip: TextView
-    lateinit var toolsChip: TextView
-    lateinit var afChip: TextView
-    lateinit var rackChip: TextView
-    lateinit var rackTimeChip: TextView
-    lateinit var t2x: TextView
-    lateinit var tTorch: TextView
-    lateinit var tPeak: TextView
-    lateinit var tFalse: TextView
-    lateinit var tTimer: TextView
-    lateinit var recEdge: EdgeLineView
-    lateinit var audioMeter: AudioMeterView
+    private lateinit var formatChip: TextView
+    private lateinit var imageChip: TextView
+    private lateinit var filtersChip: TextView
+    private lateinit var gridChip: TextView
+    private lateinit var toolsChip: TextView
+    private lateinit var afChip: TextView
+    private lateinit var rackChip: TextView
+    private lateinit var rackTimeChip: TextView
+    private lateinit var t2x: TextView
+    private lateinit var tTorch: TextView
+    private lateinit var tPeak: TextView
+    private lateinit var tFalse: TextView
+    private lateinit var tTimer: TextView
+    private lateinit var recEdge: EdgeLineView
+    private lateinit var audioMeter: AudioMeterView
     var monitor: MonitorServer? = null
-    var tap: AudioTap? = null
+    private var tap: AudioTap? = null
     val monitorFrameBusy = AtomicBoolean(false)
     val monitorExec = java.util.concurrent.Executors.newSingleThreadExecutor() // never queued behind other work
-    var monitorBmp: Bitmap? = null
+    private var monitorBmp: Bitmap? = null
     @Volatile
-    var longLeft = -1
+    private var longLeft = -1
     @Volatile
-    var lastMeterAt = 0L
-    var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
-    lateinit var chipRow: HorizontalScrollView
-    lateinit var topBar: LinearLayout
-    lateinit var topRow2: FrameLayout
-    lateinit var expLabel: TextView
-    lateinit var exposureSummary: LinearLayout
+    private var lastMeterAt = 0L
+    private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
+    private lateinit var chipRow: HorizontalScrollView
+    private lateinit var topBar: LinearLayout
+    private lateinit var topRow2: FrameLayout
+    private lateinit var expLabel: TextView
+    private lateinit var exposureSummary: LinearLayout
     var prevW = 0
     var prevH = 0
-    var photoOri = -1
-    var videoOri = -1
-    val readBoxes = ArrayList<View>()
-    lateinit var zoomLabel: TextView
-    lateinit var zoomGo: TextView
+    private var photoOri = -1
+    private var videoOri = -1
+    private val readBoxes = ArrayList<View>()
+    private lateinit var zoomLabel: TextView
+    private lateinit var zoomGo: TextView
     lateinit var zoomTime: TextView
-    lateinit var zoomLink: TextView
-    lateinit var expGo: TextView
+    private lateinit var zoomLink: TextView
+    private lateinit var expGo: TextView
     lateinit var expTime: TextView
 
-    lateinit var rMode: Readout
-    lateinit var rIso: Readout
-    lateinit var rShutter: Readout
-    lateinit var rEv: Readout
-    lateinit var rAe: Readout
-    lateinit var rWb: Readout
-    lateinit var exposureControlsChip: TextView
-    var exposureControlsExpanded = false
-    var lastLandscapeRatio = 0
-    lateinit var zoomControlsChip: TextView
-    var zoomControlsExpanded = false
-    lateinit var zoomPresetChips: List<Pair<Float, TextView>>
-    lateinit var lensSelectorChip: TextView
-    lateinit var lensOptionChips: List<Pair<String, TextView>>
-    var lensSelectorExpanded = false
+    private lateinit var rMode: Readout
+    private lateinit var rIso: Readout
+    private lateinit var rShutter: Readout
+    private lateinit var rEv: Readout
+    private lateinit var rAe: Readout
+    private lateinit var rWb: Readout
+    private lateinit var exposureControlsChip: TextView
+    private var exposureControlsExpanded = false
+    private var lastLandscapeRatio = 0
+    private lateinit var zoomControlsChip: TextView
+    private var zoomControlsExpanded = false
+    private lateinit var zoomPresetChips: List<Pair<Float, TextView>>
+    private lateinit var lensSelectorChip: TextView
+    private lateinit var lensOptionChips: List<Pair<String, TextView>>
+    private var lensSelectorExpanded = false
 
-    val frames = ArrayList<DragFrame>()
+    private val frames = ArrayList<DragFrame>()
     val ui = Handler(Looper.getMainLooper())
     var recStart = 0L
-    var falseOn = false
-    var editing = false
-    var thermal = 0
+    private var falseOn = false
+    private var editing = false
+    private var thermal = 0
     var batteryPct = 100
     var rackSeconds = 3
     var rackToB = true
     var zoomSeconds = 5
     var zoomToB = true
-    var zoomLinked = false
+    private var zoomLinked = false
     var expSeconds = 5
     var expToB = true
-    var expAnim: ValueAnimator? = null
-    var expSliderManual: Boolean? = null
+    private var expAnim: ValueAnimator? = null
+    private var expSliderManual: Boolean? = null
     var cfgDirty = false
     // Temporary permission to exceed ISO 500; expires automatically.
     var lastSliderHapticMs = 0L
-    var countdown = 0
-    var askedPerms = false
-    var lastClip: Uri? = null
+    private var countdown = 0
+    private var askedPerms = false
+    private var lastClip: Uri? = null
 
-    val procExec = Executors.newSingleThreadExecutor()
-    val fcBusy = AtomicBoolean(false)
-    val pkBusy = AtomicBoolean(false)
-    var fcSw = 90
-    var fcSh = 160
-    var pkSw = 180
-    var pkSh = 320
-    var fcBmp = Bitmap.createBitmap(fcSh, fcSw, Bitmap.Config.ARGB_8888)
-    var fcSrc = Bitmap.createBitmap(fcSw, fcSh, Bitmap.Config.ARGB_8888)
-    var fcSrcPx = IntArray(fcSw * fcSh)
-    var fcDst = IntArray(fcSw * fcSh)
-    val fcLut = IntArray(256) { falseColor(it) }
-    var pkOut = Bitmap.createBitmap(pkSh, pkSw, Bitmap.Config.ARGB_8888)
-    var pkSrc = Bitmap.createBitmap(pkSw, pkSh, Bitmap.Config.ARGB_8888)
-    var pkSrcPx = IntArray(pkSw * pkSh)
-    var pkLum = IntArray(pkSw * pkSh)
-    var pkMask = IntArray(pkSw * pkSh)
-    var pkRes = IntArray(pkSw * pkSh)
+    private val procExec = Executors.newSingleThreadExecutor()
+    private val fcBusy = AtomicBoolean(false)
+    private val pkBusy = AtomicBoolean(false)
+    private var fcSw = 90
+    private var fcSh = 160
+    private var pkSw = 180
+    private var pkSh = 320
+    private var fcBmp = Bitmap.createBitmap(fcSh, fcSw, Bitmap.Config.ARGB_8888)
+    private var fcSrc = Bitmap.createBitmap(fcSw, fcSh, Bitmap.Config.ARGB_8888)
+    private var fcSrcPx = IntArray(fcSw * fcSh)
+    private var fcDst = IntArray(fcSw * fcSh)
+    private val fcLut = IntArray(256) { falseColor(it) }
+    private var pkOut = Bitmap.createBitmap(pkSh, pkSw, Bitmap.Config.ARGB_8888)
+    private var pkSrc = Bitmap.createBitmap(pkSw, pkSh, Bitmap.Config.ARGB_8888)
+    private var pkSrcPx = IntArray(pkSw * pkSh)
+    private var pkLum = IntArray(pkSw * pkSh)
+    private var pkMask = IntArray(pkSw * pkSh)
+    private var pkRes = IntArray(pkSw * pkSh)
 
     /** Preview copies are portrait-shaped; video is 16:9, photos are 4:3. */
-    fun rebuildSamplers() {
+    private fun rebuildSamplers() {
         if (cfg.mode == 1) {
             fcSw = 90; fcSh = 120; pkSw = 180; pkSh = 240
         } else {
@@ -421,7 +421,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     // ---------- lifecycle ----------
 
     /** Writes any crash to Download/iris_crash_<time>.txt so it can be read without a computer. */
-    fun installCrashLog() {
+    private fun installCrashLog() {
         val next = Thread.getDefaultUncaughtExceptionHandler()
         val app = applicationContext
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
@@ -440,8 +440,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    val HLC_NAMES = listOf("Off", "Low", "Medium", "Strong")
-    val HLC_VALUES = listOf(0f, 0.08f, 0.16f, 0.28f)
+    private val HLC_NAMES = listOf("Off", "Low", "Medium", "Strong")
+    private val HLC_VALUES = listOf(0f, 0.08f, 0.16f, 0.28f)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installCrashLog()
@@ -600,12 +600,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         })
     }
 
-    var afReady = false
-    var videoDefaultDone = false
-    var highIsoSince = 0L
+    private var afReady = false
+    private var videoDefaultDone = false
+    private var highIsoSince = 0L
 
     /** Fast Moving Objects on another lens: if 1/250 s would need more than ISO 2000, go to the main lens. */
-    fun fastLensGuard() {
+    private fun fastLensGuard() {
         val dim = cfg.mode == 1 && cfg.fastMovingObjects && cfg.cameraId != "0" && "0" in cam.cameraIds &&
             cam.liveIso.toDouble() * cam.liveExpNs / 4_000_000.0 > 2000.0
         val now = SystemClock.elapsedRealtime()
@@ -739,12 +739,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         return super.onKeyDown(keyCode, event)
     }
 
-    fun hasPerms() =
+    private fun hasPerms() =
         checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED &&
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     @Suppress("DEPRECATION")
-    fun hideBars() {
+    private fun hideBars() {
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
             View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_FULLSCREEN or
             View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
@@ -755,43 +755,43 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    fun setT(t: TextView, s: String) {
+    private fun setT(t: TextView, s: String) {
         if (t.text.toString() != s) t.text = s
     }
 
-    fun setC(t: TextView, c: Int) {
+    private fun setC(t: TextView, c: Int) {
         if (t.currentTextColor != c) t.setTextColor(c)
     }
 
-    var lastToast: Toast? = null
+    private var lastToast: Toast? = null
     fun toast(s: String) {
         lastToast?.cancel()
         lastToast = Toast.makeText(this, s, Toast.LENGTH_SHORT).also { it.show() }
     }
 
-    fun lp(w: Int, h: Int, g: Int, l: Int = 0, t: Int = 0, r: Int = 0, b: Int = 0) =
+    private fun lp(w: Int, h: Int, g: Int, l: Int = 0, t: Int = 0, r: Int = 0, b: Int = 0) =
         FrameLayout.LayoutParams(w, h, g).apply { setMargins(l, t, r, b) }
 
-    fun roundBg(color: Int, radiusDp: Int, stroke: Int? = null) = GradientDrawable().apply {
+    private fun roundBg(color: Int, radiusDp: Int, stroke: Int? = null) = GradientDrawable().apply {
         cornerRadius = dp(radiusDp).toFloat()
         setColor(color)
         stroke?.let { setStroke(dp(1), it) }
     }
 
     /** Material 3 surface with native Android ripple feedback. */
-    fun materialSurface(color: Int, radiusDp: Int, stroke: Int? = null, ripple: Int = 0x33F2B445): RippleDrawable {
+    private fun materialSurface(color: Int, radiusDp: Int, stroke: Int? = null, ripple: Int = 0x33F2B445): RippleDrawable {
         val shape = roundBg(color, if (radiusDp in 14..30) 10 else radiusDp, stroke)
         return RippleDrawable(ColorStateList.valueOf(ripple), shape, null)
     }
 
-    fun chipBg(active: Boolean) = materialSurface(
+    private fun chipBg(active: Boolean) = materialSurface(
         if (active) Ui.ACCENT else (Ui.CARD and 0xF2FFFFFF.toInt()),
         18,
         if (active) Ui.ACCENT else Ui.STROKE,
         if (active) 0x33FFFFFF else 0x33F2B445
     )
 
-    fun setActive(t: TextView, on: Boolean) {
+    private fun setActive(t: TextView, on: Boolean) {
         val was = t.currentTextColor == Ui.ON_ACCENT
         if (was != on && t.isAttachedToWindow && t.alpha > 0f) { // a small pop when a control switches on or off
             t.animate().scaleX(1.07f).scaleY(1.07f).setDuration(80)
@@ -803,7 +803,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         t.elevation = dp(if (on) 2 else 0).toFloat()
     }
 
-    fun pressAnim() = android.animation.StateListAnimator().apply {
+    private fun pressAnim() = android.animation.StateListAnimator().apply {
         fun to(v: Float, ms: Long) = android.animation.ObjectAnimator.ofPropertyValuesHolder(null as Any?,
             android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, v),
             android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, v)).setDuration(ms)
@@ -811,7 +811,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         addState(intArrayOf(), to(1f, 160))
     }
 
-    fun chip(text: String, onLong: (() -> Unit)? = null, onClick: () -> Unit): TextView =
+    private fun chip(text: String, onLong: (() -> Unit)? = null, onClick: () -> Unit): TextView =
         TextView(this).apply {
             stateListAnimator = pressAnim()
             this.text = text
@@ -833,7 +833,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
         }
 
-    fun readout(label: String, onClick: () -> Unit): Readout {
+    private fun readout(label: String, onClick: () -> Unit): Readout {
         val l = TextView(this).apply {
             text = label
             setTextColor(GREY)
@@ -878,7 +878,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun strip(label: TextView?, vararg views: View): LinearLayout {
+    private fun strip(label: TextView?, vararg views: View): LinearLayout {
         val s = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -905,7 +905,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Wraps a control in a draggable frame (movable in Edit layout mode) and adds it to the screen. */
-    fun drag(
+    private fun drag(
         key: String, child: View, w: Int, h: Int, g: Int,
         l: Int = 0, t: Int = 0, r: Int = 0, b: Int = 0
     ): DragFrame {
@@ -929,7 +929,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** Minimal monochrome shutter/video glyph used by the photo/video mode switch. */
 
     /** Photo / video pill switch: a dark pill with a round amber thumb that slides under the active mode's icon. */
-    class ModeSwitch(context: Context) : TextView(context) {
+    private class ModeSwitch(context: Context) : TextView(context) {
         private val d = context.resources.displayMetrics.density
         private val pill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = (Ui.CARD and 0xF2FFFFFF.toInt()) }
         private val thumb = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.ACCENT }
@@ -1002,7 +1002,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    class CameraModeIconDrawable(context: Context, private val photo: Boolean) : android.graphics.drawable.Drawable() {
+    private class CameraModeIconDrawable(context: Context, private val photo: Boolean) : android.graphics.drawable.Drawable() {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             style = Paint.Style.STROKE
@@ -1042,11 +1042,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
         override fun getIntrinsicHeight(): Int = (24f*d).toInt()
     }
 
-    fun fmtZoom(z: Float) = if (z == z.toInt().toFloat()) "${z.toInt()}x" else "%.1fx".format(z)
+    private fun fmtZoom(z: Float) = if (z == z.toInt().toFloat()) "${z.toInt()}x" else "%.1fx".format(z)
 
     // ---------- redesigned format and looks panels ----------
 
-    fun panelAction(title: String, detail: String, onClick: () -> Unit): TextView =
+    private fun panelAction(title: String, detail: String, onClick: () -> Unit): TextView =
         TextView(this).apply {
             text = if (detail.isBlank()) title else "$title\n$detail"
             textSize = 14f
@@ -1061,7 +1061,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setOnClickListener { onClick() }
         }
 
-    fun formatItems(): List<Pair<String, () -> Unit>> {
+    private fun formatItems(): List<Pair<String, () -> Unit>> {
         val lens = "Lens: ${runCatching { cam.cameraLabel(cfg.cameraId) }.getOrDefault("Current lens")}" to { pickLens() }
         if (cfg.mode == 1) {
             val size = runCatching { cam.captureSize() }.getOrNull()
@@ -1094,7 +1094,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         )
     }
 
-    fun toggleTenBitVideo() {
+    private fun toggleTenBitVideo() {
         if (!idle()) return
         if (!cfg.videoTenBit && !cam.tenBitVideoSupported) {
             toast("This phone or lens cannot record 10-bit: staying on 8-bit")
@@ -1104,7 +1104,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         streamChanged()
     }
 
-    fun showFormatPanel() {
+    private fun showFormatPanel() {
         val photo = cfg.mode == 1
         Menu.show(this, if (photo) "Photo format" else "Video format", listOf(
             Menu.Section("Picture", listOf("Resolution", "Aspect ratio", "Frame rate", "Photo size", "File type", "Display P3", "Ultra HDR", "HDR", "Scene", "Portrait")),
@@ -1113,14 +1113,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
         ), fullScreen = false, searchable = false, closesMenu = { false }) { formatItems() }
     }
 
-    fun showGridMenu() {
+    private fun showGridMenu() {
         Menu.show(this, "Grid and assists", listOf(
             Menu.Section("Framing", listOf("Grid", "Rotate")),
             Menu.Section("Exposure and focus", listOf("Zebra", "Focus peaking", "False colour"))
         ), fullScreen = false, searchable = false, closesMenu = { false }) { gridItems() }
     }
 
-    fun showLooksDialog() {
+    private fun showLooksDialog() {
         val groups = listOf(
             "Inspired" to listOf(27, 31, 29, 28),
             "Cinema LUT" to (listOf(33, 34, 35, 36, 37, 38, 39) + if (CineLut.has(CineLut.CUSTOM_ID)) listOf(CineLut.CUSTOM_ID) else emptyList()),
@@ -1282,7 +1282,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             .setNegativeButton("Done", null).show().also { Ui.sheet(it) }
     }
 
-    fun showPortraitPhotoModeDialog() {
+    private fun showPortraitPhotoModeDialog() {
         if (cfg.mode != 1 || !idle()) return
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(8)) }
         val note = TextView(this).apply {
@@ -1297,7 +1297,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         MaterialAlertDialogBuilder(this).setTitle("Portrait photo mode").setView(box).setNegativeButton("Done", null).show().also { Ui.sheet(it) }
     }
 
-    fun showBokehEnhancementDialog() {
+    private fun showBokehEnhancementDialog() {
         if (cfg.mode != 1 || !idle()) return
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1358,7 +1358,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         MaterialAlertDialogBuilder(this).setTitle("Bokeh enhancement").setView(box).setNegativeButton("Done", null).show().also { Ui.sheet(it) }
     }
 
-    fun showBackgroundColorShiftDialog() {
+    private fun showBackgroundColorShiftDialog() {
         if (cfg.mode != 1 || !idle()) return
 
         val box = LinearLayout(this).apply {
@@ -1479,9 +1479,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
             .show().also { Ui.sheet(it) }
     }
 
-    val reqCube = 7301
+    private val reqCube = 7301
 
-    fun pickCube() {
+    private fun pickCube() {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
@@ -1522,7 +1522,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Looks are off while Portrait video is on. */
-    fun lookLocked(): Boolean {
+    private fun lookLocked(): Boolean {
         if (cfg.portraitVideo && cfg.mode == 0 && ::cam.isInitialized && !cam.portraitLooksAllowed()) {
             toast("With Portrait video, Looks work up to 1440p 30 fps")
             return true
@@ -1531,7 +1531,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Selects look [id] (0 = none) for photo and video and rebuilds what depends on it. */
-    fun selectLook(id: Int, announce: Boolean) {
+    private fun selectLook(id: Int, announce: Boolean) {
         // The vintage film looks default to 1080p video (grain and film artifacts are made for it); 720p stays selectable.
         if (FilmFx.isFilm(id) && cfg.mode == 0 && !cfg.portraitVideo) {
             val shownH = if (cfg.outH in 1 until cfg.height) cfg.outH else cfg.height
@@ -1552,7 +1552,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         refreshUi()
     }
 
-    fun toggleLog() {
+    private fun toggleLog() {
         if (!idle() || lookLocked()) return
         if (cfg.logId > 0) { setLog(0); return }
         val last = getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("log_last", 0)
@@ -1560,7 +1560,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** LOG is independent of the look: the look is applied on top of it. */
-    fun setLog(id: Int) {
+    private fun setLog(id: Int) {
         if (id > 0 && cfg.openGate && cfg.mode == 0) { toast("LOG is off in open gate"); return }
         cfg.logId = id
         if (id > 0) explainLogOnce()
@@ -1575,7 +1575,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         refreshUi()
     }
 
-    fun explainLogOnce() {
+    private fun explainLogOnce() {
         val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
         if (ui.getBoolean("log_note_seen", false)) return
         ui.edit().putBoolean("log_note_seen", true).apply()
@@ -1594,9 +1594,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
             .show()
     }
 
-    fun coloursText() = if (cfg.logId > 0) Look.FILTER_NAMES[cfg.logId] else "Off"
+    private fun coloursText() = if (cfg.logId > 0) Look.FILTER_NAMES[cfg.logId] else "Off"
 
-    fun pickColour() {
+    private fun pickColour() {
         if (!idle() || lookLocked()) return
         val ids = listOf(0, ColourProfiles.LOGC3, ColourProfiles.LOGC4, ColourProfiles.AGX)
         val labels = listOf("Off", "ARRI LogC3 (EI 800)", "ARRI LogC4", "AgX")
@@ -1604,7 +1604,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Universal looks switch: off remembers the current look, on brings it back. */
-    fun toggleLooks() {
+    private fun toggleLooks() {
         if (!idle() || lookLocked()) return
         val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
         if (cfg.filterId != 0) {
@@ -1624,14 +1624,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** HDR chip (photo): 3-frame HDR on / off; long press opens the capture mode list. */
-    fun dropHdrForFast() {
+    private fun dropHdrForFast() {
         if (!cfg.fastMovingObjects || cfg.photoFormat < 2) return
         cfg.photoFormat = 0
         getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce3", 0).apply()
         streamChanged()
     }
 
-    fun toggleHdr() {
+    private fun toggleHdr() {
         if (!idle()) return
         if (cfg.mode != 1) {
             toast("HDR is for photos")
@@ -1664,7 +1664,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** PREVIEW chip: 1080p preview that shows what will be recorded / saved (LUT, portrait cut-out, ...). */
-    fun toggleExactPreview() {
+    private fun toggleExactPreview() {
         if (!idle()) return
         cfg.exactPreview = !cfg.exactPreview
         cam.grade.exact = cfg.exactPreview
@@ -1674,10 +1674,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
         streamChanged()
     }
 
-    var photoMaskStamp = 0L
+    private var photoMaskStamp = 0L
 
     /** Photo preview: hands the live person cut-out to the preview shader so the portrait blur is visible before the shot. */
-    fun publishPhotoPreviewCutout() {
+    private fun publishPhotoPreviewCutout() {
         if (!::cam.isInitialized) return
         val pct = cam.photoPreviewBlurPct()
         val c = CutoutCache.fresh(1200L)
@@ -1699,7 +1699,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         g.pStrength = 1f
     }
 
-    fun toggleLutPreview() {
+    private fun toggleLutPreview() {
         if (cfg.filterId == 0) {
             toast("No look selected. Pick one under LOOKS first")
             return
@@ -1710,7 +1710,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         toast(if (lutPreviewOn) "LUT preview on (recording is unchanged)" else "LUT preview off")
     }
 
-    fun applyLook(id: Int) {
+    private fun applyLook(id: Int) {
         if (id > 0 && cfg.openGate && cfg.mode == 0) { toast("Looks are off in open gate"); return }
         if (!idle() || lookLocked()) return
         if (id > 0 && cfg.logId > 0) lutPreviewOn = true
@@ -1725,9 +1725,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         toast("${Look.FILTER_NAMES[id]} selected")
     }
 
-    val modeTabs = ArrayList<TextView>()
+    private val modeTabs = ArrayList<TextView>()
 
-    fun modeToggle(): View = LinearLayout(this).apply {
+    private fun modeToggle(): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         modeTabs.clear()
         listOf("AUTO", "SMART", "MANUAL").forEachIndexed { i, name ->
@@ -1740,7 +1740,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun pickExposureMode(i: Int) {
+    private fun pickExposureMode(i: Int) {
         if (cfg.mode == 1) {
             if (i == 1 && !cam.smartIsoSupported) { toast("Smart mode needs manual sensor exposure support on this lens"); return }
             cfg.photoExposureMode = i
@@ -1751,14 +1751,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
         refreshReadouts()
     }
 
-    fun updateModeTabs() {
+    private fun updateModeTabs() {
         if (modeTabs.size < 3) return
         val on = if (cfg.mode == 1) cfg.photoExposureMode else if (cfg.manualExposure) 2 else 0
         modeTabs[1].visibility = if (cfg.mode == 1) View.VISIBLE else View.GONE
         modeTabs.forEachIndexed { i, t -> setActive(t, i == on) }
     }
 
-    fun toggleExposureControls() {
+    private fun toggleExposureControls() {
         if (!exposureControlsExpanded && zoomControlsExpanded) toggleZoomControls()
         exposureControlsExpanded = !exposureControlsExpanded
         exposureControlsChip.text = if (exposureControlsExpanded) "••• ◂" else "•••"
@@ -1785,7 +1785,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun toggleZoomControls() {
+    private fun toggleZoomControls() {
         if (!zoomControlsExpanded && exposureControlsExpanded) toggleExposureControls()
         zoomControlsExpanded = !zoomControlsExpanded
         zoomControlsChip.text = rackIndicator(if (zoomControlsExpanded) fmtZoom(cam.zoom) else "ZOOM", rackTarget == 0)
@@ -1819,7 +1819,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     // ---------- UI building ----------
 
-    fun buildUi() {
+    private fun buildUi() {
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         // Camera cut-outs (notch / punch hole): the preview fills the screen, the controls keep clear of the cut-out.
         root.setOnApplyWindowInsetsListener { _, ins ->
@@ -2356,7 +2356,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** First launch only: invite the user to read the settings guide (replaces the old layout tip). */
-    fun showFirstRunGuidePrompt() {
+    private fun showFirstRunGuidePrompt() {
         val prefs = getSharedPreferences("onboarding", MODE_PRIVATE)
         if (prefs.getBoolean("guide_prompt_seen", false)) return
         prefs.edit().putBoolean("guide_prompt_seen", true).apply()
@@ -2368,7 +2368,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             .show().also { Ui.sheet(it) }
     }
 
-    fun beginCameraTransition() {
+    private fun beginCameraTransition() {
         if (!::transitionCover.isInitialized || swap != null) return // the blurred cover is already up
         ui.removeCallbacks(finishCameraTransition)
         transitionCover.animate().cancel()
@@ -2379,7 +2379,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         ui.postDelayed(finishCameraTransition, 260L)
     }
 
-    fun completeCameraTransition() {
+    private fun completeCameraTransition() {
         if (!::transitionCover.isInitialized || transitionCover.visibility != View.VISIBLE) return
         ui.removeCallbacks(finishCameraTransition)
         val elapsed = SystemClock.elapsedRealtime() - transitionStartedAt
@@ -2387,7 +2387,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         ui.postDelayed(finishCameraTransition, (100L - elapsed).coerceAtLeast(0L))
     }
 
-    fun setRecLook(on: Boolean) {
+    private fun setRecLook(on: Boolean) {
         if (cfg.mode == 1) {
             recBtn.background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -2410,7 +2410,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Zoom / exposure sliders: as long as the layout allows (video keeps its extra A/B chips, so it stays shorter). */
-    fun applySliderWidths() {
+    private fun applySliderWidths() {
         if (!::zoomSlider.isInitialized || !::expSlider.isInitialized) return
         val p = isPortrait()
         val photo = cfg.mode == 1
@@ -2431,7 +2431,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     // ---------- portrait / landscape ----------
 
-    fun isPortrait(): Boolean {
+    private fun isPortrait(): Boolean {
         if (::root.isInitialized && root.width > 0 && root.height > 0) return root.height > root.width
         return resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
     }
@@ -2441,7 +2441,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
      * Photo and video follow the physical device orientation, including when system rotation lock is on.
      * Video orientation is fixed once recording begins so a clip cannot change dimensions mid-stream.
      */
-    val oriListener by lazy {
+    private val oriListener by lazy {
         object : OrientationEventListener(this@MainActivity) {
             override fun onOrientationChanged(o: Int) {
                 if (o == OrientationEventListener.ORIENTATION_UNKNOWN) return
@@ -2491,7 +2491,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun updateOrientationMode() {
+    private fun updateOrientationMode() {
         if (oriListener.canDetectOrientation()) oriListener.enable()
         if (cfg.mode == 0) {
             videoOri = -1
@@ -2501,7 +2501,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         applyRequestedOrientation()
     }
 
-    fun applyRequestedOrientation() {
+    private fun applyRequestedOrientation() {
         if (cfg.mode == 1 && photoOri != -1) {
             requestedOrientation = photoOri
             return
@@ -2514,7 +2514,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     }
 
-    var orientationWait: ViewTreeObserver.OnGlobalLayoutListener? = null
+    private var orientationWait: ViewTreeObserver.OnGlobalLayoutListener? = null
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -2543,20 +2543,20 @@ class MainActivity : Activity(), CameraController.Callbacks {
         root.requestLayout()
     }
 
-    fun setFrameLp(key: String, w: Int, h: Int, g: Int, l: Int, t: Int, r: Int, b: Int) {
+    private fun setFrameLp(key: String, w: Int, h: Int, g: Int, l: Int, t: Int, r: Int, b: Int) {
         val f = frames.firstOrNull { it.key == key } ?: return
         f.translationX = 0f
         f.translationY = 0f
         f.layoutParams = lp(w, h, g, l, t, r, b)
     }
 
-    lateinit var tMore: TextView
-    var toolsOpen = false
-    val drawerHid = HashSet<String>()
-    val ALWAYS_TOOLS = setOf("toolLog", "toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer")
+    private lateinit var tMore: TextView
+    private var toolsOpen = false
+    private val drawerHid = HashSet<String>()
+    private val ALWAYS_TOOLS = setOf("toolLog", "toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer")
 
     /** Opens / closes the tool drawer: the buttons fade and scale in one after another (and back out), the gear pops. */
-    fun toggleToolsDrawer() {
+    private fun toggleToolsDrawer() {
         val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
         tMore.animate().cancel()
         tMore.animate().scaleX(0.9f).scaleY(0.9f).setDuration(70).withEndAction {
@@ -2603,11 +2603,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    var drawerBg: View? = null
-    var drawerBusy = false
+    private var drawerBg: View? = null
+    private var drawerBusy = false
 
     /** The gear sits in the top-left corner under the menus; its buttons form a fixed grid below it, above all panels. */
-    fun layoutDrawer() {
+    private fun layoutDrawer() {
         if (!::root.isInitialized || root.width <= 0 || drawerBusy) return
         val gear = frames.firstOrNull { it.key == "toolMore" } ?: return
         val kids = toolOrder.drop(1).mapNotNull { k -> frames.firstOrNull { it.key == k && it.visibility == View.VISIBLE } }
@@ -2661,9 +2661,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         bg.pivotX = 0f; bg.pivotY = bh.toFloat()
     }
     /** Something in the drawer is switched on: the closed settings button shows a small amber dot. */
-    fun toolsActive(): Boolean = cfg.filterId > 0 || cfg.logId > 0 || (if (cfg.mode == 0) cfg.portraitVideo else cfg.portraitPhotoModeEnabled)
+    private fun toolsActive(): Boolean = cfg.filterId > 0 || cfg.logId > 0 || (if (cfg.mode == 0) cfg.portraitVideo else cfg.portraitPhotoModeEnabled)
 
-    fun updateMoreLabel() {
+    private fun updateMoreLabel() {
         if (!::tMore.isInitialized) return
         val sb = android.text.SpannableStringBuilder(iconText(R.drawable.ic_settings, ""))
         if (!toolsOpen && toolsActive()) {
@@ -2676,21 +2676,21 @@ class MainActivity : Activity(), CameraController.Callbacks {
         tMore.background = chipBg(toolsOpen)
         tMore.contentDescription = if (toolsOpen) "Close settings tools" else "Open settings tools"
     }
-    val toolOrder = listOf("toolMore", "toolLog", "toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer", "toolHdr", "toolPreview")
-    var chromeBottomPx = 0
-    var statusBlockPx = 0
-    var defaultPlan: Map<String, IntArray>? = null
-    var insL = 0
-    var insT = 0
-    var insR = 0
-    var insB = 0
+    private val toolOrder = listOf("toolMore", "toolLog", "toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer", "toolHdr", "toolPreview")
+    private var chromeBottomPx = 0
+    private var statusBlockPx = 0
+    private var defaultPlan: Map<String, IntArray>? = null
+    private var insL = 0
+    private var insT = 0
+    private var insR = 0
+    private var insB = 0
 
     /**
      * Anchors every default-positioned control top-left with no margin and its natural size. Where each one actually sits
      * is then worked out from the real screen size, the cutout insets and the measured size of every panel (see
      * [computePlan]), so nothing depends on one phone's resolution or aspect ratio. Panels you moved yourself are kept.
      */
-    fun applyOrientationLayout() {
+    private fun applyOrientationLayout() {
         val p = isPortrait()
         val tl = Gravity.TOP or Gravity.START
         toolOrder.forEach { setFrameLp(it, dp(70), WRAP, tl, 0, 0, 0, 0) }
@@ -2802,7 +2802,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Size in pixels that a default-positioned panel will occupy (its natural size times its default scale). */
-    fun planSize(key: String): IntArray {
+    private fun planSize(key: String): IntArray {
         val f = frames.firstOrNull { it.key == key } ?: return intArrayOf(0, 0)
         if (f.visibility != View.VISIBLE || root.width <= 0) return intArrayOf(0, 0)
         val lpf = f.layoutParams
@@ -2818,7 +2818,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
      * Default layout for this screen: key -> [left, top, width, height] in pixels. Built from the safe area, the measured
      * size of each panel and a collision check, so panels stack and never overlap on any screen shape or size.
      */
-    fun computePlan(): Map<String, IntArray> {
+    private fun computePlan(): Map<String, IntArray> {
         val out = HashMap<String, IntArray>()
         val W = root.width
         val H = root.height
@@ -2945,10 +2945,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
         return out
     }
 
-    val defaultsRelayout = Runnable { defaultPlan = null; reapplyUnsavedDefaults() }
+    private val defaultsRelayout = Runnable { defaultPlan = null; reapplyUnsavedDefaults() }
 
     /** A panel changed size (a mode switch, an opened control): put the panels you have not moved back in order. */
-    fun scheduleDefaultsRelayout() {
+    private fun scheduleDefaultsRelayout() {
         if (!::root.isInitialized || frames.any { it.editing }) return
         root.removeCallbacks(defaultsRelayout)
         root.postDelayed(defaultsRelayout, 120L)
@@ -2957,11 +2957,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
     // ---------- movable layout ----------
 
     /** Panel positions are saved per orientation, and separately for the 1.4x (clip-on lens) mode. */
-    fun layoutPrefs() = getSharedPreferences(
+    private fun layoutPrefs() = getSharedPreferences(
         (if (isPortrait()) "layout_p" else "layout") + if (q14Active()) "_14" else "", MODE_PRIVATE
     )
 
-    fun setEditing(on: Boolean) {
+    private fun setEditing(on: Boolean) {
         editing = on
         if (!on) {
             selectedFrame?.isSelectedForResize = false
@@ -2979,7 +2979,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (on) toast("Drag a panel to move it, tap it to select, then adjust its size.") 
     }
 
-    fun selectFrameForResize(frame: DragFrame) {
+    private fun selectFrameForResize(frame: DragFrame) {
         selectedFrame?.isSelectedForResize = false
         selectedFrame = frame
         frame.isSelectedForResize = true
@@ -2988,7 +2988,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         panelSizeLabel.text = "PANEL SIZE · ${percent}%"
     }
 
-    fun savePositions() {
+    private fun savePositions() {
         val ed = layoutPrefs().edit()
         frames.forEach {
             ed.putString(it.key, "${it.x / root.width},${it.y / root.height}")
@@ -3002,7 +3002,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
      * Each entry is the panel's rectangle (left, top, right, bottom) in screenshot pixels; the panel keeps its
      * own natural size and is centred on that rectangle. Layouts you move yourself are saved and win.
      */
-    fun defaultTargets(portrait: Boolean): Map<String, IntArray> = if (portrait) mapOf(
+    private fun defaultTargets(portrait: Boolean): Map<String, IntArray> = if (portrait) mapOf(
         // reference portrait screenshot (1158 x 2576)
         "toolLut" to intArrayOf(40, 1566, 226, 1660),
         "toolPortrait" to intArrayOf(38, 1675, 226, 1769),
@@ -3046,7 +3046,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "mode" to intArrayOf(1960, 800, 2208, 918)
     )
 
-    fun applyDefaultTarget(f: DragFrame) {
+    private fun applyDefaultTarget(f: DragFrame) {
         if (f.width <= 0 || f.height <= 0 || root.width <= 0 || root.height <= 0) return
         if (f.key in toolOrder) { layoutDrawer(); return }
         val plan = defaultPlan ?: computePlan().also { defaultPlan = it }
@@ -3067,10 +3067,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
         f.post { f.clampIntoParent() }
     }
 
-    var lastLayoutMode = -1
+    private var lastLayoutMode = -1
 
     /** The slider's height depends on this screen, not on whether you moved it, so it is set every time. */
-    fun sizeFocusSlider() {
+    private fun sizeFocusSlider() {
         val f = frames.firstOrNull { it.key == "focusSlider" } ?: return
         if (root.width <= 0) return
         val t = (defaultPlan ?: computePlan().also { defaultPlan = it })["focusSlider"] ?: return
@@ -3079,7 +3079,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Panels you have not moved yourself follow the reference layout for the current mode. */
-    fun reapplyUnsavedDefaults() {
+    private fun reapplyUnsavedDefaults() {
         defaultPlan = null
         val prefs = layoutPrefs()
         sizeFocusSlider()
@@ -3090,7 +3090,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     // ---------- standby cut-outs (photo portrait speed-up) ----------
 
     /** Every 15th preview frame in photo mode with Portrait on: cut out the person in the live preview, but only while a face is found. */
-    fun sampleCutout() {
+    private fun sampleCutout() {
         if (!::cam.isInitialized || !::tv.isInitialized) return
         val want = cfg.mode == 1 && hasWindowFocus() && !cam.busy && !cam.processing && !cam.pointingVertical && tv.isAvailable && tv.width > 0 &&
             cfg.portraitPhotoModeEnabled
@@ -3120,7 +3120,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
      * gyro including rolling shutter correction (camera EIS / OIS off), cropped in to 1080p. Portrait video, looks / LUT
      * and eye tracking are off meanwhile.
      */
-    fun pickSuperSteady() {
+    private fun pickSuperSteady() {
         if (!idle()) return
         choose("Super steady", listOf("Off", "Subtle · 1440p crop, camera EIS + OIS", "Heavy · 3K crop, gyro + rolling shutter")) { i ->
             when (i) {
@@ -3131,7 +3131,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun superSteadyOff() {
+    private fun superSteadyOff() {
         val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
         if (!cfg.superSteady) return
         cfg.superSteady = false
@@ -3148,7 +3148,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         toast("Super steady off")
     }
 
-    fun superSteadyOn(heavy: Boolean) {
+    private fun superSteadyOn(heavy: Boolean) {
         if (cfg.mode != 0) {
             toast("Super steady is for video. Switch to video first")
             return
@@ -3184,16 +3184,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     // ---------- live stats, performance ----------
 
-    fun statsOn(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("stats_on", true) // load readout: on unless switched off in TOOLS
-    fun locationOn(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("location_on", false)
+    private fun statsOn(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("stats_on", true) // load readout: on unless switched off in TOOLS
+    private fun locationOn(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("location_on", false)
 
-    fun loadColor(pct: Int): Int = when {
+    private fun loadColor(pct: Int): Int = when {
         pct < 60 -> 0xFF4CD964.toInt()
         pct < 85 -> 0xFFFFD60A.toInt()
         else -> 0xFFFF453A.toInt()
     }
 
-    fun updateStats() {
+    private fun updateStats() {
         if (!::statsView.isInitialized) return
         if (::slider.isInitialized && ::cam.isInitialized) slider.nearDiopters = cam.minFocusDiopters
         if (!statsOn()) {
@@ -3219,7 +3219,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** TOOLS > Performance: Auto, or a fixed number of worker cores for the heavy work. */
-    fun showPerformanceDialog() {
+    private fun showPerformanceDialog() {
         val total = Perf.total()
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(4)) }
         val label = TextView(this).apply { setTextColor(0xFFF3F0E8.toInt()); textSize = 14f }
@@ -3247,7 +3247,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     // ---------- TOOLS > App UI: choose which main-screen buttons are shown ----------
 
-    val uiItems = listOf(
+    private val uiItems = listOf(
         "toolLog" to "LOG", "toolLut" to "LUT", "toolFast" to "Fast moving objects", "toolHdr" to "HDR", "toolPreview" to "Preview (video)",
         "toolPortrait" to "Portrait", "tool2x" to "1.4x", "toolTorch" to "Flash", "toolTimer" to "Timer",
         "histogram" to "Histogram", "readouts" to "Readouts (AUTO / ISO / shutter)", "zoomPanel" to "Zoom slider",
@@ -3255,10 +3255,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
         "focusLock" to "Focus lock", "mode" to "Photo / video switch", "thumb" to "Last photo thumbnail"
     )
 
-    fun hiddenUiKeys(): Set<String> = cfg.hiddenUi.split(',').filter { it.isNotBlank() }.toSet()
+    private fun hiddenUiKeys(): Set<String> = cfg.hiddenUi.split(',').filter { it.isNotBlank() }.toSet()
 
     /** Hidden buttons stay GONE whatever the mode refresh decides. */
-    fun applyHiddenUi() {
+    private fun applyHiddenUi() {
         val hidden = hiddenUiKeys()
         updateMoreLabel()
         frames.forEach {
@@ -3278,7 +3278,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (::root.isInitialized) root.post { if (!drawerBusy) layoutDrawer() }
     }
 
-    fun showAppUiDialog() {
+    private fun showAppUiDialog() {
         val hidden = hiddenUiKeys().toMutableSet()
         val amber = ColorStateList.valueOf(Ui.ACCENT)
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(8)) }
@@ -3306,7 +3306,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             .show().also { Ui.sheet(it) }
     }
 
-    fun toggleLocation() {
+    private fun toggleLocation() {
         val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
         val turnOn = !locationOn()
         ui.edit().putBoolean("location_on", turnOn).apply()
@@ -3317,7 +3317,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Last known location for the photo / video GPS tag, or null when off, not allowed or unknown. */
-    fun currentLocation(): android.location.Location? {
+    private fun currentLocation(): android.location.Location? {
         if (!locationOn() || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) return null
         val lm = getSystemService(LOCATION_SERVICE) as android.location.LocationManager
         return runCatching {
@@ -3329,10 +3329,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     // ---------- master portrait mode ----------
 
-    fun masterActive(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("master_active", false)
+    private fun masterActive(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("master_active", false)
 
     /** Settings as they were before Master portrait (settings only, no camera restart). */
-    fun restoreMasterCfg() {
+    private fun restoreMasterCfg() {
         val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
         if (!ui.contains("m_filter")) {
             ui.edit().putBoolean("master_active", false).apply()
@@ -3358,7 +3358,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     // ---------- portrait blur: Smart / Manual ----------
 
     /** Smart blur / Manual radio choice plus the fixed amount for Manual. [video] picks the 0-100 video amount or the 0-200 photo amount. */
-    fun addBlurModeControls(box: LinearLayout, video: Boolean) {
+    private fun addBlurModeControls(box: LinearLayout, video: Boolean) {
         val light = 0xFFF3F0E8.toInt()
         val group = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
         val smart = RadioButton(this).apply {
@@ -3416,20 +3416,20 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Long-press on PORTRAIT: the blur options of the current mode. */
-    fun showPortraitBlurDialog() {
+    private fun showPortraitBlurDialog() {
         if (cfg.mode == 1) showPortraitPhotoModeDialog() else showPortraitVideoDialog()
     }
 
-    fun quick14(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("btn14x", true)
+    private fun quick14(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("btn14x", true)
 
     /** Portrait on/off, blur %, bokeh on/off, bokeh strength as they were before the 1.4x button changed them. */
-    var quick14Saved: IntArray? = null
+    private var quick14Saved: IntArray? = null
 
     /** True while 1.4x mode (clip-on lens) is on. */
-    fun q14Active(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("q14_active", false)
+    private fun q14Active(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("q14_active", false)
 
     /** Pick a 16:9 video height (native if the camera lists it, otherwise rendered from the next larger size). */
-    fun selectVideoHeight(h: Int): Boolean {
+    private fun selectVideoHeight(h: Int): Boolean {
         val native = cam.sizes.firstOrNull { it.height == h && it.width * 9 == it.height * 16 }
         if (native != null) {
             cfg.width = native.width
@@ -3445,7 +3445,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Re-apply panel positions after the layout set changed (normal <-> 1.4x). */
-    fun switchLayoutSet() {
+    private fun switchLayoutSet() {
         frames.forEach {
             it.translationX = 0f
             it.translationY = 0f
@@ -3459,7 +3459,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
      * video at 10% blur at 1440p 30 fps with looks off. The layout switches to the 1.4x layout (arrange it with
      * TOOLS > Edit layout while 1.4x is on; it is saved for 1.4x). Tap again to go back to everything as it was.
      */
-    fun toggleQuick14() {
+    private fun toggleQuick14() {
         if (!idle()) return
         val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
         if (!q14Active()) {
@@ -3477,7 +3477,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Put back the portrait / video settings that were changed when 1.4x mode was switched on. */
-    fun exitQuick14Settings(ui: android.content.SharedPreferences) {
+    private fun exitQuick14Settings(ui: android.content.SharedPreferences) {
         ui.edit().putBoolean("q14_active", false).apply()
         if (cfg.mode == 1) {
             quick14Saved?.let { s ->
@@ -3498,7 +3498,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Video settings as they were before 1.4x mode (settings only; the caller restarts the camera if needed). */
-    fun restoreQ14VideoConfig(ui: android.content.SharedPreferences) {
+    private fun restoreQ14VideoConfig(ui: android.content.SharedPreferences) {
         val wasPortrait = ui.getBoolean("q14_pv", false)
         cfg.portraitVideo = wasPortrait
         cfg.portraitVideoBlur = ui.getInt("q14_blur", cfg.portraitVideoBlur)
@@ -3517,18 +3517,18 @@ class MainActivity : Activity(), CameraController.Callbacks {
         ui.edit().remove("q14_w").apply()
     }
 
-    fun edgeLabel(level: Int) = when (level) {
+    private fun edgeLabel(level: Int) = when (level) {
         0 -> "Off"
         2 -> "High"
         else -> "Standard"
     }
 
-    fun edgeItem(video: Boolean): Pair<String, () -> Unit> {
+    private fun edgeItem(video: Boolean): Pair<String, () -> Unit> {
         val level = if (video) cfg.edgeLevel else cfg.photoEdgeLevel
         return "Edge enhancement: ${edgeLabel(level)}" to { showEdgeSlider(video) }
     }
 
-    fun sensorOutputItem(): Pair<String, () -> Unit> =
+    private fun sensorOutputItem(): Pair<String, () -> Unit> =
         "Sensor output: ${if (cfg.sensorOutput) "On" else "Off"}" to {
             if (idle()) {
                 cfg.sensorOutput = !cfg.sensorOutput
@@ -3540,11 +3540,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
         }
 
-    fun videoSaturationItem(): Pair<String, () -> Unit> =
+    private fun videoSaturationItem(): Pair<String, () -> Unit> =
         "Video saturation: ${cfg.videoSaturation}%" to { showVideoSaturationDialog() }
 
     /** Video saturation (100% = the camera's own colours). Goes through the GPU renderer when it is not 100%. */
-    fun showVideoSaturationDialog() {
+    private fun showVideoSaturationDialog() {
         if (!idle()) return
         var value = cfg.videoSaturation
         val box = LinearLayout(this).apply {
@@ -3592,7 +3592,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             .show().also { Ui.sheet(it) }
     }
 
-    fun highlightItem(): Pair<String, () -> Unit> =
+    private fun highlightItem(): Pair<String, () -> Unit> =
         "Highlight-weighted metering: ${if (cfg.highlightMeter) "On" else "Off"}" to {
             cfg.highlightMeter = !cfg.highlightMeter
             cfgDirty = true
@@ -3604,11 +3604,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
             )
         }
 
-    fun sensorSettingsItem(): Pair<String, () -> Unit> =
+    private fun sensorSettingsItem(): Pair<String, () -> Unit> =
         "Sensor output settings…" to { showSensorSettingsDialog() }
 
     /** Which parts of the camera's processing are switched off in sensor output (stabilization and noise reduction are kept by default). */
-    fun showSensorSettingsDialog() {
+    private fun showSensorSettingsDialog() {
         if (!idle()) return
         val light = 0xFFF3F0E8.toInt()
         val box = LinearLayout(this).apply {
@@ -3649,10 +3649,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
             .show().also { Ui.sheet(it) }
     }
 
-    fun portraitVideoItem(): Pair<String, () -> Unit> =
+    private fun portraitVideoItem(): Pair<String, () -> Unit> =
         "Portrait video: ${if (cfg.portraitVideo) "On · follows focus" else "Off"}…" to { showPortraitVideoDialog() }
 
-    fun showPortraitVideoDialog() {
+    private fun showPortraitVideoDialog() {
         if (!idle()) return
         val light = 0xFFF3F0E8.toInt()
         val box = LinearLayout(this).apply {
@@ -3700,7 +3700,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Portrait video on/off. Turning it on starts at 1080p 30 fps; the look is kept (allowed at 1080p 30 fps). */
-    fun setPortraitVideo(on: Boolean) {
+    private fun setPortraitVideo(on: Boolean) {
         if (!idle()) return
         val was = cfg.portraitVideo
         cfg.portraitVideo = on
@@ -3717,7 +3717,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** The PORTRAIT button above 1.4x: Portrait video in video mode, Portrait photo mode in photo mode. */
-    fun togglePortraitButton() {
+    private fun togglePortraitButton() {
         if (!idle()) return
         if (cfg.mode == 1) {
             cfg.portraitPhotoModeEnabled = !cfg.portraitPhotoModeEnabled
@@ -3734,9 +3734,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun dollyOn(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("dolly_box", false)
+    private fun dollyOn(): Boolean = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("dolly_box", false)
 
-    fun showEdgeSlider(video: Boolean) {
+    private fun showEdgeSlider(video: Boolean) {
         if (!idle()) return
         val start = if (video) cfg.edgeLevel else cfg.photoEdgeLevel
         val names = listOf("Off", "Standard (camera default)", "High")
@@ -3778,7 +3778,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             .show().also { Ui.sheet(it) }
     }
 
-    fun applyPositions() {
+    private fun applyPositions() {
         defaultPlan = null
         // The previous layout schema stored overlapping panel coordinates. Rebase those
         // coordinates once so the new Material control dock starts from a clean layout.
@@ -3808,10 +3808,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
         root.postDelayed({ resolveOverlaps() }, 250L)
     }
 
-    val PANEL_PRIORITY = listOf("rec", "thumb", "mode", "focusSlider", "focusLock", "focusTools", "zoomPanel", "exposurePanel", "rackPanel", "readouts", "histogram")
+    private val PANEL_PRIORITY = listOf("rec", "thumb", "mode", "focusSlider", "focusLock", "focusTools", "zoomPanel", "exposurePanel", "rackPanel", "readouts", "histogram")
 
     /** Safety net for saved / odd layouts: when two visible panels overlap, the less important one goes back to its default slot. */
-    fun resolveOverlaps() {
+    private fun resolveOverlaps() {
         if (editing || !::root.isInitialized || root.width <= 0) return
         val vis = frames.filter { it.key !in toolOrder && it.key != "toolFast" && it.visibility == View.VISIBLE && it.width > 0 }
         fun rect(f: DragFrame): android.graphics.RectF {
@@ -3834,12 +3834,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun mirrorLayout() {
+    private fun mirrorLayout() {
         frames.filter { it.key !in toolOrder }.forEach { it.x = root.width - it.x - it.width * it.scaleX; it.clampIntoParent() }
         savePositions()
     }
 
-    fun resetLayout() {
+    private fun resetLayout() {
         layoutPrefs().edit().clear().apply()
         frames.forEach {
             it.translationX = 0f
@@ -3860,15 +3860,15 @@ class MainActivity : Activity(), CameraController.Callbacks {
         return if (r > 0) "$base ${Ratios.NAMES[r]}" else base
     }
 
-    fun heightLabel(h: Int) = when (h) {
+    private fun heightLabel(h: Int) = when (h) {
         2160 -> "4K"
         1728 -> "3K"
         else -> "${h}p"
     }
 
-    fun codecLabel() = if (cfg.hevc) "H.265" else "H.264"
+    private fun codecLabel() = if (cfg.hevc) "H.265" else "H.264"
 
-    fun videoItems(): List<Pair<String, () -> Unit>> {
+    private fun videoItems(): List<Pair<String, () -> Unit>> {
         val lens = runCatching { cam.cameraLabel(cfg.cameraId) }.getOrDefault("?")
         val mic = cam.mics().firstOrNull { it.id == cfg.micId }?.let { cam.micLabel(it) } ?: if (cfg.micId == NO_MIC) "None" else "Auto"
         return buildList<Pair<String, () -> Unit>> {
@@ -3886,7 +3886,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
 
-    fun videoImageItems(): List<Pair<String, () -> Unit>> = listOf(
+    private fun videoImageItems(): List<Pair<String, () -> Unit>> = listOf(
         videoSaturationItem(),
         highlightItem(),
         sensorOutputItem(),
@@ -3921,18 +3921,18 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     )
 
-    val photoOnly = listOf("Fast moving objects", "Double exposure", "Portrait photo model", "Eye radial blur (photo)", "HDR frames")
-    val videoOnly = listOf(
+    private val photoOnly = listOf("Fast moving objects", "Double exposure", "Portrait photo model", "Eye radial blur (photo)", "HDR frames")
+    private val videoOnly = listOf(
         "Video saturation", "Shutter angle", "Portrait video", "Stabilization", "Super steady", "Sensor output settings", "Match Cut Guide",
         "Dolly zoom", "Gentle exposure", "Focus pull time", "Auto LUT strength", "Photo preview", "Video preview", "2x method", "Autofocus:"
     )
 
     /** Keeps what the current mode can use; options common to both stay. */
-    fun forMode(items: List<Pair<String, () -> Unit>>) = items.filterNot { (name, _) ->
+    private fun forMode(items: List<Pair<String, () -> Unit>>) = items.filterNot { (name, _) ->
         (if (cfg.mode == 1) videoOnly else photoOnly).any { name.startsWith(it) }
     }
 
-    fun imageItems(): List<Pair<String, () -> Unit>> = forMode(
+    private fun imageItems(): List<Pair<String, () -> Unit>> = forMode(
         (if (cfg.mode == 1) photoImageItems() else videoImageItems()) + listOf<Pair<String, () -> Unit>>(
             "Smart focus pull: ${SmartFocus.MODES[cfg.smartFocus.coerceIn(0, 3)]}" to {
                 choose("Smart focus pull", SmartFocus.MODES) {
@@ -3950,7 +3950,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         ))
 
     /** Dedicated Looks category. Spatial effects are rendered into saved stills and recorded video; the live preview keeps its normal colour-matrix path. */
-    fun filterItems(): List<Pair<String, () -> Unit>> {
+    private fun filterItems(): List<Pair<String, () -> Unit>> {
         val presets = listOf(
             "Film Stocks · Kodak 2383 (inspired)" to 2,
             "Film Stocks · Kodak 250D (inspired)" to 3,
@@ -3999,14 +3999,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Save the active RGB trim under the currently selected camera ID. */
-    fun saveActiveLensRgb() {
+    private fun saveActiveLensRgb() {
         val lensId = if (cfg.cameraId == "5") activeCalibrationLensId ?: "5" else cfg.cameraId
         if (lensId.isBlank()) return
         cfg.rgbByLens[lensId] = "${cfg.rgbRed.coerceIn(0, 200)},${cfg.rgbGreen.coerceIn(0, 200)},${cfg.rgbBlue.coerceIn(0, 200)}"
     }
 
     /** A lens with no saved adjustment starts neutral rather than inheriting another lens's values. */
-    fun loadLensRgb(lensId: String) {
+    private fun loadLensRgb(lensId: String) {
         if (lensId.isBlank()) return
         val values = cfg.rgbByLens[lensId]?.split(',')?.mapNotNull { it.trim().toIntOrNull() }
         if (values != null && values.size == 3) {
@@ -4021,7 +4021,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun showRgbSliders() {
+    private fun showRgbSliders() {
         if (!idle()) return
         val lensId = if (cfg.cameraId == "5") activeCalibrationLensId ?: "5" else cfg.cameraId
         val lensName = runCatching { cam.cameraLabel(lensId) }.getOrDefault(lensId)
@@ -4082,7 +4082,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             .show().also { Ui.sheet(it) }
     }
 
-    fun showVideoContrastSlider(lensId: String = cfg.cameraId) {
+    private fun showVideoContrastSlider(lensId: String = cfg.cameraId) {
         if (!idle()) return
         val lensName = runCatching { cam.cameraLabel(lensId) }.getOrDefault(lensId)
         val currentContrast = (cfg.videoContrastByLens[lensId] ?: cfg.videoContrast).coerceIn(0, 100)
@@ -4131,7 +4131,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             .show().also { Ui.sheet(it) }
     }
 
-    fun showVideoLensContrastPicker() {
+    private fun showVideoLensContrastPicker() {
         val ids = cam.cameraIds
         if (ids.isEmpty()) return
         choose("Video contrast · choose lens", ids.map { id ->
@@ -4140,7 +4140,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }) { index -> showVideoContrastSlider(ids[index]) }
     }
 
-    fun showPhotoContrastSlider(lensId: String = cfg.cameraId) {
+    private fun showPhotoContrastSlider(lensId: String = cfg.cameraId) {
         if (!idle()) return
         val lensName = runCatching { cam.cameraLabel(lensId) }.getOrDefault(lensId)
         val currentContrast = (cfg.photoContrastByLens[lensId] ?: cfg.photoContrast).coerceIn(0, 100)
@@ -4189,7 +4189,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             .show().also { Ui.sheet(it) }
     }
 
-    fun showLensContrastPicker() {
+    private fun showLensContrastPicker() {
         val ids = cam.cameraIds
         if (ids.isEmpty()) return
         choose("Photo contrast · choose lens", ids.map { id ->
@@ -4198,7 +4198,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }) { index -> showPhotoContrastSlider(ids[index]) }
     }
 
-    fun photoImageItems(): List<Pair<String, () -> Unit>> = listOf(
+    private fun photoImageItems(): List<Pair<String, () -> Unit>> = listOf(
         highlightItem(),
         sensorOutputItem(),
         sensorSettingsItem(),
@@ -4236,7 +4236,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     )
 
-    fun photoFormatText(): String {
+    private fun photoFormatText(): String {
         val sz = runCatching { cam.captureSize() }.getOrNull()
         val mp = if (sz != null) "%.1fMP".format(sz.width * sz.height / 1e6) else "--"
         val m = when {
@@ -4252,11 +4252,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
         return "$mp$up \u00B7 $m \u00B7 Q${cfg.photoQuality} \u25BE"
     }
 
-    fun videoFormatText() =
+    private fun videoFormatText() =
         "${resLabel()} \u00B7 ${cfg.fps}${if (cfg.fps > 60) " HS" else ""} \u00B7 ${codecLabel()}" +
             "\u00B7 ${cfg.bitrateMbps} Mbps \u25BE"
 
-    fun photoItems(): List<Pair<String, () -> Unit>> {
+    private fun photoItems(): List<Pair<String, () -> Unit>> {
         val sz = runCatching { cam.captureSize() }.getOrNull()
         val mp = if (sz != null) "%.1f MP".format(sz.width * sz.height / 1e6) else "?"
         val mode = when (cam.effMode()) {
@@ -4278,7 +4278,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         )
     }
 
-    fun gridItems(): List<Pair<String, () -> Unit>> = listOf(
+    private fun gridItems(): List<Pair<String, () -> Unit>> = listOf(
         "Zebra: ${if (cfg.zebra == 0) "Off" else "${cfg.zebra}%"}" to {
             val levels = listOf(0, 70, 75, 80, 85, 90, 95, 100)
             choose("Zebra: mark highlights at or above", levels.map { if (it == 0) "Off" else "$it%" }) { cfg.zebra = levels[it]; applyLive(); refreshUi() }
@@ -4314,22 +4314,22 @@ class MainActivity : Activity(), CameraController.Callbacks {
     )
 
     /** Items that live on the Settings page instead of in the IMAGE / TOOLS menus. */
-    val SETTINGS_KEYS = listOf(
+    private val SETTINGS_KEYS = listOf(
         "JPEG quality", "Highlight-weighted metering", "Edge enhancement", "Contrast by lens", "Anti-flicker",
         "Chromatic aberration", "Portrait photo model", "App UI", "Skin-tone protection", "Location tag", "Histogram",
         "Haptic feedback", "Load readout", "Check for updates", "Auto LUT strength", "Photo preview", "Video preview", "2x method", "ZSL", "Autofocus", "1.4x button"
     )
 
-    fun inSettings(label: String) = SETTINGS_KEYS.any { label.startsWith(it) }
+    private fun inSettings(label: String) = SETTINGS_KEYS.any { label.startsWith(it) }
 
-    fun settingsItems(): List<Pair<String, () -> Unit>> {
+    private fun settingsItems(): List<Pair<String, () -> Unit>> {
         val pool = listOf<Pair<String, () -> Unit>>("JPEG quality: ${cfg.photoQuality}%" to { pickQuality() }) +
             (if (cfg.mode == 1) photoImageItems() else videoImageItems()) + toolsItemsRaw()
         return SETTINGS_KEYS.mapNotNull { key -> pool.firstOrNull { it.first.startsWith(key) } }
     }
 
     /** Puts only the video (or only the photo) settings back to default, then restarts. Shared ones stay. */
-    fun confirmModeReset(video: Boolean) {
+    private fun confirmModeReset(video: Boolean) {
         if (!idle()) return
         val what = if (video) "video" else "photo"
         choose("Reset $what settings? Shared settings, layout and your files are kept.", listOf("Cancel", "Reset $what settings and restart")) {
@@ -4348,7 +4348,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun confirmReset() {
+    private fun confirmReset() {
         if (!idle()) return
         choose("Reset everything? Settings, layout, presets, sound, imported LUT. Photos and videos are kept.",
             listOf("Cancel", "Reset and restart")) {
@@ -4364,7 +4364,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun showSettings() {
+    private fun showSettings() {
         Menu.show(this, "Settings", listOf(
             Menu.Section("Capture", listOf("Flash brightness", "Double exposure opacity", "Double exposure blend", "JPEG quality", "Highlight-weighted", "ZSL", "Autofocus", "2x method", "Anti-flicker")),
             Menu.Section("Image processing", listOf("Ultra HDR gain map", "Edge enhancement", "Contrast by lens", "Chromatic", "Skin-tone", "Portrait photo model", "Auto LUT")),
@@ -4409,14 +4409,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun showCalibration() {
+    private fun showCalibration() {
         val lenses = cam.cameraIds.filter { it != "5" }.ifEmpty { cam.cameraIds }
         startActivity(Intent(this, WhiteBalanceActivity::class.java).putExtra("lenses", lenses.toTypedArray()))
     }
 
-    var chatUnread = 0
-    var chatBubble: TextView? = null
-    val chatSheet by lazy { ChatSheet(this, "Camera") { ChatLog.add("Camera", it) } }
+    private var chatUnread = 0
+    private var chatBubble: TextView? = null
+    private val chatSheet by lazy { ChatSheet(this, "Camera") { ChatLog.add("Camera", it) } }
 
     fun openChat() {
         chatUnread = 0
@@ -4424,7 +4424,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         updateChatBubble()
     }
 
-    fun updateChatBubble() {
+    private fun updateChatBubble() {
         val wanted = monitor != null || btStream != null || chatUnread > 0
         var b = chatBubble
         if (b == null) {
@@ -4443,7 +4443,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         b.bringToFront()
     }
 
-    fun onChatLine(line: ChatLog.Line) {
+    private fun onChatLine(line: ChatLog.Line) {
         if (chatSheet.isOpen) { chatSheet.update(ChatLog.lines); return }
         if (line.from == "Camera") return
         chatUnread++
@@ -4456,9 +4456,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         toast("${line.from}: ${line.text}")
     }
 
-    var wbReminded = false
+    private var wbReminded = false
 
-    fun showToolsMenu() {
+    private fun showToolsMenu() {
         Menu.show(this, "Tools", listOf(
             Menu.Section("Open", listOf("Settings", "Sound studio", "Edit layout")),
             Menu.Section("Capture", listOf("Smart file naming", "Super steady:", "Super steady direction", "HDR frames", "Shadow lift", "Dolly zoom", "Gentle exposure")),
@@ -4468,7 +4468,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             closesMenu = { l -> listOf("Edit layout", "Dolly zoom box").any { l == it || l.startsWith("$it:") } }) { toolsItems() }
     }
 
-    fun showImageMenu() {
+    private fun showImageMenu() {
         Menu.show(this, "Image", listOf(
             Menu.Section("Noise reduction", listOf("Noise")),
             Menu.Section("Colour and tone", listOf("Colours", "Video saturation", "Contrast by lens")),
@@ -4479,15 +4479,15 @@ class MainActivity : Activity(), CameraController.Callbacks {
         ), fullScreen = false, searchable = false, closesMenu = { it.startsWith("Sensor") }) { imageItems().filterNot { inSettings(it.first) } }
     }
 
-    var eyePoint = floatArrayOf(0.5f, 0.38f)
-    fun portraitEye() = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("portrait_eye", false)
+    private var eyePoint = floatArrayOf(0.5f, 0.38f)
+    private fun portraitEye() = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("portrait_eye", false)
 
-    fun toolsItems(): List<Pair<String, () -> Unit>> = listOf<Pair<String, () -> Unit>>(
+    private fun toolsItems(): List<Pair<String, () -> Unit>> = listOf<Pair<String, () -> Unit>>(
         "Settings" to { showSettings() },
         "Sound studio" to { openSoundStudio() }
     ) + forMode(toolsItemsAll()).filter { (cfg.mode == 1 || !it.first.startsWith("Shadow lift")) && !inSettings(it.first) }
 
-    fun toolsItemsAll() = toolsItemsRaw().filterNot { it.first.startsWith("Super steady") || (cfg.mode == 1 && it.first.startsWith("Gentle exposure")) } +
+    private fun toolsItemsAll() = toolsItemsRaw().filterNot { it.first.startsWith("Super steady") || (cfg.mode == 1 && it.first.startsWith("Gentle exposure")) } +
         shotGuides.menu { title, labels, pick -> choose(title, labels, pick) } +
         listOf<Pair<String, () -> Unit>>("Screen Light" to {
             if (cam.recording || cam.busy) toast("Finish recording or saving first")
@@ -4499,7 +4499,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
         })
 
-    fun toolsItemsRaw(): List<Pair<String, () -> Unit>> = listOf(
+    private fun toolsItemsRaw(): List<Pair<String, () -> Unit>> = listOf(
         "Super steady: ${if (!cfg.superSteady) "Off" else if (cfg.superSteadyHeavy) "Heavy" else "Subtle"}" to { pickSuperSteady() },
         "Super steady direction: ${if (cfg.superSteadyInvert) "Inverted" else "Normal"}" to {
             cfg.superSteadyInvert = !cfg.superSteadyInvert
@@ -4766,12 +4766,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         updateSmartIsoWarning()
     }
 
-    fun updateSmartIsoWarning() {
+    private fun updateSmartIsoWarning() {
         val show = cfg.mode == 1 && cfg.photoExposureMode == 1 && cam.smartIsoNeedsHigh()
         smartIsoWarning.visibility = if (show) View.VISIBLE else View.GONE
     }
 
-    fun refreshReadouts() {
+    private fun refreshReadouts() {
         updateModeTabs()
         val manual = manualExposureActive()
         val modeLabel = if (cfg.mode == 1) photoExposureModeLabel() else if (manual) "MANUAL" else "AUTO"
@@ -4803,7 +4803,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Re-points the exposure slider at EV (Auto) or ISO (Manual). */
-    fun syncExpSlider() {
+    private fun syncExpSlider() {
         val manual = manualExposureActive()
         if (expSliderManual != manual) {
             expSliderManual = manual
@@ -4822,7 +4822,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         expSlider.setZoomSilently(if (manual) cfg.iso.toFloat() else cfg.ev * cam.evStepEv + cfg.evExtra)
     }
 
-    fun refreshZoomSlider() {
+    private fun refreshZoomSlider() {
         // The visible zoom control is deliberately limited to the requested 1×–7× range.
         val minZoom = cam.zoomLo()
         val maxZoom = cam.zoomHi().coerceAtLeast(1f).coerceAtMost(10f)
@@ -4832,21 +4832,21 @@ class MainActivity : Activity(), CameraController.Callbacks {
         zoomSlider.setZoomSilently(cam.zoom.coerceIn(minZoom, maxZoom))
     }
 
-    fun lensIdForLabel(label: String): String = when (label) {
+    private fun lensIdForLabel(label: String): String = when (label) {
         "1×" -> "0"
         "2.7×" -> "3"
         "0.7×" -> "2"
         else -> ""
     }
 
-    fun currentLensLabel(): String = when (cfg.cameraId) {
+    private fun currentLensLabel(): String = when (cfg.cameraId) {
         "3" -> "2.7×"
         "2" -> "0.7×"
         else -> "1×"
     }
 
     /** Cycle 1× main → 0.7× ultrawide → 2.7× telephoto, skipping unavailable IDs. */
-    fun cyclePhysicalLens() {
+    private fun cyclePhysicalLens() {
         val order = listOf("0", "2", "3").filter { it in cam.cameraIds }
         if (order.isEmpty()) {
             toast("No supported rear lenses are available")
@@ -4857,7 +4857,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         switchLens(next)
     }
 
-    fun refreshLensSelector() {
+    private fun refreshLensSelector() {
         if (!::lensSelectorChip.isInitialized) return
         // This control is exclusively for the three physical rear lenses.
         // Hide it while the selfie or logical multi-camera is selected.
@@ -4868,12 +4868,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         lensSelectorChip.contentDescription = "Current lens " + currentLensLabel() + ". Tap to switch lenses."
     }
 
-    fun switchLens(id: String) {
+    private fun switchLens(id: String) {
         if (!idle() || id !in cam.cameraIds || cfg.cameraId == id) return
         smoothSwitch("Switching lens") { applyLens(id) }
     }
 
-    fun applyLens(id: String) {
+    private fun applyLens(id: String) {
         saveActiveLensRgb()
         cfg.cameraId = id
         activeCalibrationLensId = if (id == "5") null else id
@@ -4907,7 +4907,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         refreshUi()
     }
 
-    fun streamChanged() {
+    private fun streamChanged() {
         store.save("last", cfg)
         beginCameraTransition()
         cam.reconfigure()
@@ -4916,7 +4916,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     // ---------- pickers ----------
 
-    fun pickRes() {
+    private fun pickRes() {
         if (!idle()) return
         val available = cam.sizes
         if (available.isEmpty()) return
@@ -4975,7 +4975,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun pickAspectRatio() {
+    private fun pickAspectRatio() {
         if (!idle()) return
         choose("Aspect ratio", Ratios.NAMES) {
             cfg.ratio = it
@@ -4989,7 +4989,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun pickFps() {
+    private fun pickFps() {
         if (!idle()) return
         val supportedFps = cam.fpsList
         val l = if (cfg.portrait) listOf(24, 30, 60).filter { supportedFps.contains(it) } else supportedFps
@@ -5000,7 +5000,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun pickBitrate() {
+    private fun pickBitrate() {
         if (!idle()) return
         choose("Bitrate", BITRATES.map { "$it Mbps" }) {
             cfg.bitrateMbps = BITRATES[it]
@@ -5008,13 +5008,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun switchMode() {
+    private fun switchMode() {
         if (!idle()) return
         cancelCountdown()
         smoothSwitch(if (cfg.mode == 0) "Photo" else "Video") { applyModeSwitch() }
     }
 
-    fun applyModeSwitch() {
+    private fun applyModeSwitch() {
         cfg.mode = 1 - cfg.mode
         store.save("last", cfg)
         updateOrientationMode()
@@ -5026,7 +5026,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         refreshUi()
     }
 
-    fun cycleFlash() {
+    private fun cycleFlash() {
         if (!cam.flashAvail) {
             toast("This lens has no flash")
             return
@@ -5044,7 +5044,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         applyLive()
     }
 
-    fun pickPhotoRes() {
+    private fun pickPhotoRes() {
         if (!idle()) return
         if (cfg.photoW > 0 && cfg.photoH > 0 &&
             cfg.photoW.toLong() * cfg.photoH < 6_000_000L && !(cfg.photoW == 1920 && cfg.photoH == 1080)) {
@@ -5089,7 +5089,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun pickScene() {
+    private fun pickScene() {
         if (!idle()) return
         choose(
             "Scene",
@@ -5105,15 +5105,15 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** The capture choices live in the format panel now (HDR chip long press, menu entry). */
-    fun pickCaptureMode() {
+    private fun pickCaptureMode() {
         if (!idle()) return
         showFormatPanel()
     }
 
-    fun fileTypeName() = if (cfg.photoFormat != 1) "JPEG" else if (cfg.saveDng) "JPEG+RAW" else "RAW"
+    private fun fileTypeName() = if (cfg.photoFormat != 1) "JPEG" else if (cfg.saveDng) "JPEG+RAW" else "RAW"
 
     /** Restarts the photo stream after a format change (RAW and JPEG use different camera outputs). */
-    fun photoFormatChanged() {
+    private fun photoFormatChanged() {
         cfg.photoW = 0
         cfg.photoH = 0
         cfgDirty = true
@@ -5121,13 +5121,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** HDR off through the same switch the chip uses, so shadow lift follows. */
-    fun dropHdr() {
+    private fun dropHdr() {
         if (cfg.photoFormat != 2) return
         cfg.photoFormat = 0
         getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce3", 0).apply()
     }
 
-    fun pickFileType() {
+    private fun pickFileType() {
         if (!idle()) return
         val types = listOf("JPEG", "RAW (DNG only)", "JPEG + RAW")
         choose("File type", types) {
@@ -5144,7 +5144,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun toggleP3() {
+    private fun toggleP3() {
         if (!idle()) return
         if (!cfg.photoP3) {
             if (!cam.rawAvail) { toast("Display P3 needs a lens with RAW"); return }
@@ -5155,7 +5155,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         photoFormatChanged()
     }
 
-    fun toggleUltraHdr() {
+    private fun toggleUltraHdr() {
         if (!idle()) return
         if (cfg.photoFormat == 3) cfg.photoFormat = 0
         else {
@@ -5168,14 +5168,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
         photoFormatChanged()
     }
 
-    fun pickQuality() {
+    private fun pickQuality() {
         choose("JPEG quality", JPEGQ.map { "$it" }) {
             cfg.photoQuality = JPEGQ[it]
             applyLive()
         }
     }
 
-    fun showTrimDialog() {
+    private fun showTrimDialog() {
         val id = cfg.cameraId
         val t = store.trim(id)
         val box = LinearLayout(this).apply {
@@ -5223,9 +5223,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
             .show().also { Ui.sheet(it) }
     }
 
-    fun lensOf(name: String): String? = Regex("_L(\\w+)\\.").find(name)?.groupValues?.get(1)
+    private fun lensOf(name: String): String? = Regex("_L(\\w+)\\.").find(name)?.groupValues?.get(1)
 
-    fun smallBitmap(uri: Uri): Bitmap? = try {
+    private fun smallBitmap(uri: Uri): Bitmap? = try {
         contentResolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = 8 })
         }
@@ -5233,7 +5233,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         null
     }
 
-    fun matchLensColour() {
+    private fun matchLensColour() {
         val photos = queryPhotos(30)
         if (photos.size < 2) {
             toast("Take one photo of the same scene with each lens first")
@@ -5247,7 +5247,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun applyMatch(ref: Pair<Uri, String>, tar: Pair<Uri, String>) {
+    private fun applyMatch(ref: Pair<Uri, String>, tar: Pair<Uri, String>) {
         val lens = lensOf(tar.second)
         if (lens == null) {
             toast("Can't tell which lens took that photo")
@@ -5269,7 +5269,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         toast("Lens $lens trim: saturation %.2f, warmth %+.2f, tint %+.2f".format(t.sat, t.warm, t.tint))
     }
 
-    fun pickCodec() {
+    private fun pickCodec() {
         if (!idle()) return
         choose("Codec", listOf("H.264 (easy to edit)", "H.265 (smaller files)")) {
             cfg.hevc = it == 1
@@ -5280,7 +5280,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun openSoundStudio() {
+    private fun openSoundStudio() {
         if (!idle()) return
         SoundStudio.show(this) {
             val mic = cam.mics().firstOrNull { it.id == cfg.micId }?.let { cam.micLabel(it) } ?: if (cfg.micId == NO_MIC) "None" else "Auto"
@@ -5301,7 +5301,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Video screen warning when the next clip would have no sound. */
-    fun updateAudioAlert() {
+    private fun updateAudioAlert() {
         if (!::audioAlert.isInitialized) return
         val why = when {
             lowStorage -> "STORAGE LOW: STOPS AT 700 MB"
@@ -5317,7 +5317,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         audioAlert.text = "⚠ $why"
     }
 
-    fun pickAudio() {
+    private fun pickAudio() {
         if (!idle()) return
         choose("Audio source", AUDIO) {
             cfg.audioSource = it
@@ -5328,7 +5328,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun pickPreview(photo: Boolean) {
+    private fun pickPreview(photo: Boolean) {
         if (!idle()) return
         val sizes = listOf(240, 360, 480, 540, 720, 1080)
         choose(if (photo) "Photo preview quality (default 720p)" else "Video preview quality (default 540p)",
@@ -5338,7 +5338,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun pickLens() {
+    private fun pickLens() {
         if (!idle()) return
         val ids = cam.cameraIds
         if (ids.isEmpty()) return
@@ -5356,7 +5356,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun pickMic() {
+    private fun pickMic() {
         if (!idle()) return
         val m = cam.mics()
         choose("Audio input", listOf("Auto") + m.map { cam.micLabel(it) } + "None (record without sound)") {
@@ -5370,7 +5370,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun pickEv() {
+    private fun pickEv() {
         if (manualExposureActive()) {
             toast("EV is unavailable in Manual exposure")
             return
@@ -5382,7 +5382,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun pickShutter() {
+    private fun pickShutter() {
         if (!manualExposureActive()) {
             toast("Switch EXPOSURE to Manual to set the shutter")
             return
@@ -5396,10 +5396,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun shutterAngleLabel() = if (cfg.shutterAngle <= 0f) "Off" else "${cfg.shutterAngle.toString().removeSuffix(".0")}\u00B0"
+    private fun shutterAngleLabel() = if (cfg.shutterAngle <= 0f) "Off" else "${cfg.shutterAngle.toString().removeSuffix(".0")}\u00B0"
 
     /** Video: exposure time given as an angle, so it follows the frame rate. Needs manual exposure. */
-    fun pickShutterAngle() {
+    private fun pickShutterAngle() {
         if (!idle()) return
         if (!cam.manualSensor) { toast("Shutter angle needs manual exposure on this lens"); return }
         val angles = listOf(0f, 45f, 90f, 144f, 172.8f, 180f, 270f, 360f)
@@ -5419,7 +5419,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun pickIso() {
+    private fun pickIso() {
         if (!manualExposureActive()) {
             toast("Switch EXPOSURE to Manual to set ISO")
             return
@@ -5434,18 +5434,18 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Full-screen Sensor Probe. Leaving this screen pauses MainActivity, which releases the camera until we return. */
-    fun showCapabilities() {
+    private fun showCapabilities() {
         startActivity(Intent(this, SensorProbeActivity::class.java))
     }
 
     // ---------- presets / pulls ----------
 
-    fun savePreset(i: Int) {
+    private fun savePreset(i: Int) {
         store.save("preset$i", cfg)
         toast("Saved preset P$i")
     }
 
-    fun loadPreset(i: Int) {
+    private fun loadPreset(i: Int) {
         if (!idle()) return
         val p = store.load("preset$i")
         if (p == null) {
@@ -5477,14 +5477,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
         refreshUi()
     }
 
-    fun rackIndicator(label: String, active: Boolean): CharSequence {
+    private fun rackIndicator(label: String, active: Boolean): CharSequence {
         if (!active) return label
         return SpannableString("$label  ●").apply {
             setSpan(ForegroundColorSpan(Ui.ACCENT), length - 1, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
     }
 
-    fun setRackTarget(target: Int) {
+    private fun setRackTarget(target: Int) {
         rackTarget = target.coerceIn(0, 1)
         if (!::rackTargetLabel.isInitialized) return
         rackTargetLabel.text = "DOLLY ZOOM"
@@ -5496,7 +5496,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         setActive(expLabel, false)
     }
 
-    fun setSharedRackMark(isA: Boolean) {
+    private fun setSharedRackMark(isA: Boolean) {
         if (rackTarget == 0) {
             if (isA) zoomSlider.markA = cam.zoom else zoomSlider.markB = cam.zoom
             zoomSlider.invalidate()
@@ -5533,10 +5533,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     fun manualExposureActive(): Boolean = if (cfg.mode == 1) cfg.photoExposureMode == 2 else cfg.manualExposure
 
-    fun photoExposureModeLabel(): String = when (cfg.photoExposureMode) { 1 -> "SMART"; 2 -> "MANUAL"; else -> "AUTO" }
+    private fun photoExposureModeLabel(): String = when (cfg.photoExposureMode) { 1 -> "SMART"; 2 -> "MANUAL"; else -> "AUTO" }
 
     /** An icon (and optional word) that sits centred in a chip. */
-    fun iconText(res: Int, label: String): CharSequence {
+    private fun iconText(res: Int, label: String): CharSequence {
         val d = getDrawable(res)!!.mutate()
         d.setBounds(0, 0, dp(18), dp(18))
         val text = android.text.SpannableString(if (label.isEmpty()) " " else "  $label")
@@ -5568,7 +5568,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         refreshReadouts()
     }
 
-    fun cancelExpPull() {
+    private fun cancelExpPull() {
         expAnim?.cancel()
         expAnim = null
     }
@@ -5602,7 +5602,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     // ---------- record + timer ----------
 
-    val countdownTick = object : Runnable {
+    private val countdownTick = object : Runnable {
         override fun run() {
             countdown--
             if (countdown <= 0) {
@@ -5615,13 +5615,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun cancelCountdown() {
+    private fun cancelCountdown() {
         ui.removeCallbacks(countdownTick)
         countdown = 0
         if (::countdownText.isInitialized) countdownText.visibility = View.GONE
     }
 
-    fun toggleRec() {
+    private fun toggleRec() {
         if (cam.recording) {
             cam.stopRecording()
             return
@@ -5641,7 +5641,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun takePhotoWithSmartIso() {
+    private fun takePhotoWithSmartIso() {
         if (cfg.photoExposureMode != 1) {
             cam.takePhoto(false)
             return
@@ -5669,7 +5669,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     // ---------- gestures ----------
 
-    fun setupGestures() {
+    private fun setupGestures() {
         val gd = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent): Boolean = true
 
@@ -5703,7 +5703,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun tapFocus(e: MotionEvent, lock: Boolean) {
+    private fun tapFocus(e: MotionEvent, lock: Boolean) {
         val nx = (e.x - tv.left) / tv.width
         val ny = (e.y - tv.top) / tv.height
         if (nx !in 0f..1f || ny !in 0f..1f) return
@@ -5711,7 +5711,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         showFocusMark(e.x, e.y, lock)
     }
 
-    fun showFocusMark(x: Float, y: Float, lock: Boolean) {
+    private fun showFocusMark(x: Float, y: Float, lock: Boolean) {
         val p = focusMark.layoutParams as FrameLayout.LayoutParams
         p.leftMargin = (x - dp(32)).toInt()
         p.topMargin = (y - dp(32)).toInt()
@@ -5725,7 +5725,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     // ---------- clips ----------
 
-    fun queryClips(limit: Int): List<Pair<Uri, String>> {
+    private fun queryClips(limit: Int): List<Pair<Uri, String>> {
         val res = ArrayList<Pair<Uri, String>>()
         val proj = arrayOf(
             MediaStore.Video.Media._ID,
@@ -5753,7 +5753,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         return res
     }
 
-    fun queryPhotos(limit: Int): List<Pair<Uri, String>> {
+    private fun queryPhotos(limit: Int): List<Pair<Uri, String>> {
         val res = ArrayList<Pair<Uri, String>>()
         val proj = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME)
         try {
@@ -5775,11 +5775,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
         return res
     }
 
-    val galleryExec = Executors.newSingleThreadExecutor()
-    var galleryRequest = 0
+    private val galleryExec = Executors.newSingleThreadExecutor()
+    private var galleryRequest = 0
 
     /** Finds the newest photo or clip and its thumbnail without holding up the screen. */
-    fun loadLatestClip() {
+    private fun loadLatestClip() {
         val request = ++galleryRequest
         val photo = cfg.mode == 1
         if (galleryExec.isShutdown) return
@@ -5794,7 +5794,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun openClip(uri: Uri) {
+    private fun openClip(uri: Uri) {
         val mime = contentResolver.getType(uri) ?: if (cfg.mode == 1) "image/jpeg" else "video/mp4"
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
         val photosIntent = Intent(Intent.ACTION_VIEW)
@@ -5821,12 +5821,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun openLast() {
+    private fun openLast() {
         val u = lastClip
         if (u == null) toast("No clips yet") else openClip(u)
     }
 
-    fun showClips() {
+    private fun showClips() {
         val clips = if (cfg.mode == 1) queryPhotos(30) else queryClips(30)
         if (clips.isEmpty()) {
             toast("No clips yet")
@@ -5837,7 +5837,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     // ---------- monitoring ----------
 
-    fun storageText(): String {
+    private fun storageText(): String {
         val free = StatFs(Environment.getExternalStorageDirectory().path).availableBytes
         if (cfg.mode == 1) return "%.0f GB free \u00B7 %d%%".format(free / 1e9, batteryPct)
         val audio = if (cfg.fps > 60) 0L else 256_000L
@@ -5847,12 +5847,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         return "%.0f GB \u00B7 %s \u00B7 %d%%".format(free / 1e9, t, batteryPct)
     }
 
-    var lastSoundAt = 0L
+    private var lastSoundAt = 0L
     var silentMic = false
-    var lowStorage = false
+    private var lowStorage = false
 
     /** While recording: stops at 700 MB free, and warns after 5 seconds without sound. */
-    val recordGuard = object : Runnable {
+    private val recordGuard = object : Runnable {
         override fun run() {
             val now = SystemClock.elapsedRealtime()
             var silent = false
@@ -5871,7 +5871,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun levelPct(): Int {
+    private fun levelPct(): Int {
         val a = cam.level()
         if (a > 100) lastSoundAt = SystemClock.elapsedRealtime()
         if (a <= 0) return 0
@@ -5879,7 +5879,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         return ((db + 60) / 60 * 100).roundToInt().coerceIn(0, 100)
     }
 
-    fun falseColor(v: Int): Int {
+    private fun falseColor(v: Int): Int {
         val p = v / 255.0 * 100
         return when {
             p < 2 -> 0xFF7B1FA2.toInt()
@@ -5893,7 +5893,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** The preview copy comes out portrait-shaped; turn it into the upright landscape picture on screen. */
-    fun rotateToLandscape(src: IntArray, sw: Int, sh: Int, dst: IntArray, ccw: Boolean) {
+    private fun rotateToLandscape(src: IntArray, sw: Int, sh: Int, dst: IntArray, ccw: Boolean) {
         for (y in 0 until sh) {
             for (x in 0 until sw) {
                 val v = src[y * sw + x]
@@ -5902,9 +5902,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun isCcw() = (tv.display?.rotation ?: Surface.ROTATION_90) != Surface.ROTATION_270
+    private fun isCcw() = (tv.display?.rotation ?: Surface.ROTATION_90) != Surface.ROTATION_270
 
-    fun sampleFalseColor() {
+    private fun sampleFalseColor() {
         if (!tv.isAvailable || !fcBusy.compareAndSet(false, true)) return
         try {
             PreviewGrab.fill(tv, fcSrc)
@@ -5936,7 +5936,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Focus peaking: red outline on pixels with strong local contrast (coarse, from a small preview copy). */
-    fun samplePeaking() {
+    private fun samplePeaking() {
         if (!tv.isAvailable || !pkBusy.compareAndSet(false, true)) return
         try {
             PreviewGrab.fill(tv, pkSrc)
@@ -5982,7 +5982,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun registerThermal() {
+    private fun registerThermal() {
         if (Build.VERSION.SDK_INT >= 29 && thermalListener == null) {
             val pm = getSystemService(POWER_SERVICE) as PowerManager
             val listener = PowerManager.OnThermalStatusChangedListener { thermal = it; AiModels.thermal = it }
@@ -5991,7 +5991,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun updateWarnings() {
+    private fun updateWarnings() {
         val w = ArrayList<String>()
         val bi = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         if (bi != null) {
@@ -6012,12 +6012,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         warn.visibility = if (w.isEmpty()) View.GONE else View.VISIBLE
     }
 
-    var statusCache = ""
-    var statusTick = -100
+    private var statusCache = ""
+    private var statusTick = -100
 
     /** Eye autofocus: find the eye on a small copy of the preview, box it in green and point AF at it. */
-    val eyeKick = Runnable { if (afReady && !cam.analysisPaused) sampleEyes() }
-    fun sampleEyes() {
+    private val eyeKick = Runnable { if (afReady && !cam.analysisPaused) sampleEyes() }
+    private fun sampleEyes() {
         if (!::eyeView.isInitialized) return
         val vertical = cam.pointingVertical
         // Face / eye AF only while the focus slider is 40-90% from macro towards infinity (so none for macro or landscapes),
@@ -6118,8 +6118,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** About twice a second: a tiny copy of the preview feeds the small live histogram. */
-    var lastHistMs = 0L
-    fun sampleHistogram() {
+    private var lastHistMs = 0L
+    private fun sampleHistogram() {
         if (!::histView.isInitialized || histView.visibility != View.VISIBLE || !tv.isAvailable) return
         if (cfg.mode == 0 && cam.portraitHeavy()) return
         val now = SystemClock.elapsedRealtime()
@@ -6134,7 +6134,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    val ticker = object : Runnable {
+    private val ticker = object : Runnable {
         var n = 0
         override fun run() {
             n++
@@ -6187,17 +6187,17 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     // ---------- black & white preview ----------
 
-    var appliedPreviewFilterId = Int.MIN_VALUE
-    var appliedPreviewFilterIntensity = Int.MIN_VALUE
-    var appliedPreviewRgbRed = Int.MIN_VALUE
-    var appliedPreviewRgbGreen = Int.MIN_VALUE
-    var appliedPreviewRgbBlue = Int.MIN_VALUE
-    var appliedPreviewContrast = Int.MIN_VALUE
-    var previewFilterWarningShown = false
-    var appliedPreviewGl = false
-    var lastGlKey = 0
+    private var appliedPreviewFilterId = Int.MIN_VALUE
+    private var appliedPreviewFilterIntensity = Int.MIN_VALUE
+    private var appliedPreviewRgbRed = Int.MIN_VALUE
+    private var appliedPreviewRgbGreen = Int.MIN_VALUE
+    private var appliedPreviewRgbBlue = Int.MIN_VALUE
+    private var appliedPreviewContrast = Int.MIN_VALUE
+    private var previewFilterWarningShown = false
+    private var appliedPreviewGl = false
+    private var lastGlKey = 0
 
-    fun applyBwLook() {
+    private fun applyBwLook() {
         if (!::tv.isInitialized) return
         if (::cam.isInitialized) cam.grade.exact = cfg.exactPreview
         if (cfg.sensorOutput) {
@@ -6297,9 +6297,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     // ---------- audio level (side meter) and monitor audio ----------
 
-    var lastMeterPct = 0
+    private var lastMeterPct = 0
 
-    fun wantTap(): Boolean {
+    private fun wantTap(): Boolean {
         if ((cfg.mode != 0 && btStream == null) || cfg.micId == NO_MIC) return false
         if (!cam.recording || btStream != null) return true
         return (monitor?.audioClientCount ?: 0) > 0
@@ -6315,7 +6315,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    fun onAudio(buf: ByteArray, n: Int, pk: Int) {
+    private fun onAudio(buf: ByteArray, n: Int, pk: Int) {
         monitor?.pushAudio(buf, n)
         btStream?.pushAudio(buf, n)
         val now = SystemClock.uptimeMillis()
@@ -6341,7 +6341,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     var fastWifi: android.net.wifi.WifiManager.WifiLock? = null
     var ble: BleRemote? = null
 
-    var fixedToldFor = ""
+    private var fixedToldFor = ""
 
     val monitorTick = object : Runnable {
         override fun run() {
@@ -6357,7 +6357,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     internal val monitorHost = newMonitorHost()
 
     @Volatile var monitorHd = false
-    var turnedBmp: Bitmap? = null
+    private var turnedBmp: Bitmap? = null
 
     // ---------- CameraController.Callbacks ----------
 
@@ -6385,7 +6385,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    val hideDropWarning = Runnable {
+    private val hideDropWarning = Runnable {
         dropView.visibility = View.GONE
         dropCount = 0
     }
@@ -6401,7 +6401,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Fit the camera picture into the screen using the screen's real current shape. */
-    fun relayoutPreview() {
+    private fun relayoutPreview() {
         val rw = root.width
         val rh = root.height
         if (rw == 0 || rh == 0 || prevW == 0 || prevH == 0) return
@@ -6423,7 +6423,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     /** Closes the settings drawer (tap elsewhere, recording starts). */
-    fun closeToolsDrawer() {
+    private fun closeToolsDrawer() {
         if (!toolsOpen) return
         if (drawerBusy) { root.postDelayed({ closeToolsDrawer() }, 120L); return }
         toggleToolsDrawer()
@@ -6477,11 +6477,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     // ---------- "Processing...27%" pills: one per photo that is waiting / being processed ----------
 
-    class ProcJob(val view: TextView, var target: Int = 0, var shown: Int = 0)
-    val procJobs = LinkedHashMap<Int, ProcJob>()
-    var procBox: LinearLayout? = null
-    var procTicks = 0
-    val procTicker = object : Runnable {
+    private class ProcJob(val view: TextView, var target: Int = 0, var shown: Int = 0)
+    private val procJobs = LinkedHashMap<Int, ProcJob>()
+    private var procBox: LinearLayout? = null
+    private var procTicks = 0
+    private val procTicker = object : Runnable {
         override fun run() {
             procTicks++
             procJobs.values.forEach { j ->
