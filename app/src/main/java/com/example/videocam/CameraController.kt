@@ -2253,8 +2253,14 @@ class CameraController(
     fun setEyeRadial(x: Float, y: Float) { crop?.setEyeRadial(x, y) }
 
     fun setEyeFocus(nx0: Float, ny0: Float, sizeFrac: Float = 0.05f) {
-        if (highSpeed || session == null || manualFocus || afRegion != null || afLocked) return
+        if (highSpeed || session == null || manualFocus || afLocked) return
         if (pointingVertical) return
+        if (afRegion != null) {
+            // a tap holds focus for 3 s, then a detected face takes over again (smart-focus tracking is left alone)
+            if (afRegion === trackRegion || SystemClock.elapsedRealtime() - tapMs < 3_000L) return
+            afRegion = null
+            faceRegion = null
+        }
         if ((chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) <= 0) return
         var nx = nx0
         var ny = ny0
@@ -2320,7 +2326,27 @@ class CameraController(
         if (moved) {
             faceRegion = MeteringRectangle(r, 1000)
             lastRegionMs = nowMs
-            handler.post { updateRepeating() }
+            handler.post {
+                updateRepeating()
+                rescanAf()
+            }
+        }
+    }
+
+    private var tapMs = 0L
+    private var lastRescanMs = 0L
+
+    /** Many phones keep the old focus when only the AF box moves; cancelling restarts the continuous scan on it. */
+    private fun rescanAf() {
+        val now = SystemClock.elapsedRealtime()
+        if (recording || busy || flashPreLight || flashArm || now - lastRescanMs < 1_200L) return
+        val s = session ?: return
+        try {
+            val b = currentBuilder() ?: return
+            b.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL)
+            s.capture(b.build(), null, handler)
+            lastRescanMs = now
+        } catch (_: Exception) {
         }
     }
 
@@ -4202,6 +4228,7 @@ class CameraController(
             max(cx - half, a.left), max(cy - half, a.top),
             min(cx + half, a.right - 1), min(cy + half, a.bottom - 1)
         )
+        tapMs = SystemClock.elapsedRealtime()
         afRegion = MeteringRectangle(r, 1000)
         afLocked = lock
         afLockDiopters = -1f

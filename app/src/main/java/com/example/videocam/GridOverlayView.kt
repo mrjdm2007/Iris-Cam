@@ -16,7 +16,7 @@ import kotlin.math.sin
 class GridOverlayView(ctx: Context) : View(ctx) {
 
     companion object {
-        val GRID_NAMES = listOf("Off", "Thirds", "Golden ratio", "Golden spiral", "Center cross", "Diagonals", "4\u00D74", "Fibonacci", "Golden triangle", "Rabatment", "Safe area")
+        val GRID_NAMES = listOf("Off", "Thirds", "Golden ratio", "Golden spiral", "Center cross", "Diagonals", "4\u00D74", "Fibonacci", "Golden triangle", "Harmonic armature", "Dynamic symmetry", "Railman")
                 private const val PHI = 1.618034
     }
 
@@ -122,20 +122,24 @@ class GridOverlayView(ctx: Context) : View(ctx) {
                 seg(c, w, h, w * a, h * (1 - a))
                 seg(c, 0f, 0f, w * b, h * (1 - b))
             }
-            9 -> { // rabatment: the short side laid along the long side, from both ends
-                val side = min(w, h)
-                if (w > h) { seg(c, side, 0f, side, h); seg(c, w - side, 0f, w - side, h) }
-                else { seg(c, 0f, side, w, side); seg(c, 0f, h - side, w, h - side) }
+            9 -> { // harmonic armature: both diagonals, and each corner to the middles of the two far sides
+                seg(c, 0f, 0f, w, h); seg(c, w, 0f, 0f, h)
+                seg(c, 0f, 0f, w, h / 2); seg(c, 0f, 0f, w / 2, h)
+                seg(c, w, 0f, 0f, h / 2); seg(c, w, 0f, w / 2, h)
+                seg(c, 0f, h, w, h / 2); seg(c, 0f, h, w / 2, 0f)
+                seg(c, w, h, 0f, h / 2); seg(c, w, h, w / 2, 0f)
             }
-            10 -> { // 90% action safe and 80% title safe
-                box(c, w * 0.05f, h * 0.05f, w * 0.95f, h * 0.95f)
-                box(c, w * 0.1f, h * 0.1f, w * 0.9f, h * 0.9f)
+            10 -> { // dynamic symmetry: both diagonals and the four reciprocals meeting them at right angles
+                seg(c, 0f, 0f, w, h); seg(c, w, 0f, 0f, h)
+                val t = min(w / h, h / w)
+                val dx = h * t
+                val dy = w * t
+                seg(c, 0f, 0f, dx, dy); seg(c, w, h, w - dx, h - dy)
+                seg(c, w, 0f, w - dx, dy); seg(c, 0f, h, dx, h - dy)
             }
-            6 -> {
-                for (i in 1..3) {
-                    vLine(c, i / 4f, w, h)
-                    hLine(c, i / 4f, w, h)
-                }
+            11 -> { // railman: quarters across the frame, with both diagonals
+                for (i in 1..3) vLine(c, i / 4f, w, h)
+                seg(c, 0f, 0f, w, h); seg(c, w, 0f, 0f, h)
             }
         }
 

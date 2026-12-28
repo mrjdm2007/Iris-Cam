@@ -4315,7 +4315,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private val SETTINGS_KEYS = listOf(
         "JPEG quality", "Highlight-weighted metering", "Edge enhancement", "Contrast by lens", "Anti-flicker",
         "Chromatic aberration", "Portrait photo model", "App UI", "Skin-tone protection", "Location tag", "Histogram",
-        "Haptic feedback", "Load readout", "Auto LUT strength", "Photo preview", "Video preview", "2x method", "ZSL", "Autofocus", "1.4x button"
+        "Haptic feedback", "Load readout", "Check for updates", "Auto LUT strength", "Photo preview", "Video preview", "2x method", "ZSL", "Autofocus", "1.4x button"
     )
 
     private fun inSettings(label: String) = SETTINGS_KEYS.any { label.startsWith(it) }
@@ -4368,7 +4368,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             Menu.Section("Image processing", listOf("Ultra HDR gain map", "Edge enhancement", "Contrast by lens", "Chromatic", "Skin-tone", "Portrait photo model", "Auto LUT")),
             Menu.Section("Screen and controls", listOf("Appearance", "App UI", "Photo preview", "Video preview", "1.4x button", "Histogram", "Load readout", "Haptic")),
             Menu.Section("Privacy", listOf("Location tag")),
-            Menu.Section("About", listOf("Privacy policy", "Credits")),
+            Menu.Section("About", listOf("Check for updates", "Privacy policy", "Credits")),
             Menu.Section("Reset", listOf("Reset video", "Reset photo", "Reset everything"))
         ), fullScreen = true, searchable = true, closesMenu = { it.startsWith("App UI") || it.startsWith("Appearance") }) {
             settingsItems() + listOf<Pair<String, () -> Unit>>(
@@ -4461,7 +4461,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             Menu.Section("Open", listOf("Settings", "Sound studio", "Edit layout")),
             Menu.Section("Capture", listOf("Smart file naming", "Super steady:", "Super steady direction", "HDR frames", "Shadow lift", "Dolly zoom", "Gentle exposure")),
             Menu.Section("Colour", listOf("Auto white balance", "Calibrate White Balance", "Highlight roll-off", "Purkinje")),
-            Menu.Section("Device", listOf("Performance", "Monitoring", "Phone capabilities", "Settings guide", "Check for updates"))
+            Menu.Section("Device", listOf("Performance", "Monitoring", "Phone capabilities", "Settings guide"))
         ), fullScreen = false, searchable = false,
             closesMenu = { l -> listOf("Edit layout", "Dolly zoom box").any { l == it || l.startsWith("$it:") } }) { toolsItems() }
     }
