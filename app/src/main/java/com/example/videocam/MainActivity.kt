@@ -170,40 +170,57 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    private var swap: ImageView? = null
+    private var swap: View? = null
+    private var activityResumed = false
     private var lastSwitchMs = 0L
     private var readyNo = 0
     private var readyFrame = 0L
 
     /** Holds a blurred copy of the last picture over a mode or lens switch, then fades into the new one. */
-    private fun smoothSwitch(label: String, change: () -> Unit) {
+    private fun smoothSwitch(label: String, zoomTo: Float, change: () -> Unit) {
         if (swap != null) return // one switch at a time: fast repeated taps can't stack camera restarts
         val w = tv.width
         val h = tv.height
         val shot = if (tv.isAvailable && w > 48 && h > 48) runCatching { tv.getBitmap(w / 24, h / 24) }.getOrNull() else null
-        val cover = ImageView(this).apply {
-            setBackgroundColor(Color.BLACK)
-            isClickable = true // swallows taps while switching
-            if (shot != null) {
-                scaleType = ImageView.ScaleType.MATRIX
-                val at = IntArray(2); tv.getLocationInWindow(at)
-                val base = IntArray(2); root.getLocationInWindow(base)
-                imageMatrix = android.graphics.Matrix().apply {
-                    setScale(w.toFloat() / shot.width, h.toFloat() / shot.height)
-                    postConcat(tv.getTransform(null))
-                    postTranslate((at[0] - base[0]).toFloat(), (at[1] - base[1]).toFloat())
-                }
-                setImageBitmap(shot)
-                setColorFilter(0x66000000, android.graphics.PorterDuff.Mode.SRC_ATOP)
+        // Full-screen tap blocker; the frozen frame inside it is clipped to the preview and zooms like a stock camera.
+        val cover = FrameLayout(this).apply { isClickable = true }
+        var zoomer: android.animation.ValueAnimator? = null
+        if (shot != null) {
+            val at = IntArray(2); tv.getLocationInWindow(at)
+            val base = IntArray(2); root.getLocationInWindow(base)
+            val left = at[0] - base[0]
+            val top = at[1] - base[1]
+            val still = android.graphics.Matrix().apply {
+                setScale(w.toFloat() / shot.width, h.toFloat() / shot.height)
+                postConcat(tv.getTransform(null))
+                postTranslate(left.toFloat(), top.toFloat())
             }
-            alpha = 0f
-        }
+            val image = ImageView(this).apply {
+                setBackgroundColor(Color.BLACK)
+                scaleType = ImageView.ScaleType.MATRIX
+                imageMatrix = still
+                setImageBitmap(shot)
+                clipBounds = android.graphics.Rect(left, top, left + w, top + h)
+            }
+            cover.addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
+            zoomer = android.animation.ValueAnimator.ofFloat(1f, zoomTo).apply {
+                duration = 200
+                interpolator = android.view.animation.DecelerateInterpolator()
+                addUpdateListener {
+                    val k = it.animatedValue as Float
+                    image.imageMatrix = android.graphics.Matrix(still).apply { postScale(k, k, left + w / 2f, top + h / 2f) }
+                }
+            }
+        } else cover.setBackgroundColor(Color.BLACK)
         swap = cover
         root.addView(cover, lp(MATCH, MATCH, Gravity.CENTER))
-        // Show the cover at once and give it one frame to reach the screen: change() keeps this thread busy.
-        val tapped = SystemClock.elapsedRealtime()
-        cover.alpha = 1f
         val begin = Runnable {
+            if (!activityResumed) { // left the app during the zoom: never touch the camera now
+                root.removeView(cover)
+                if (swap === cover) swap = null
+                return@Runnable
+            }
+            val tapped = SystemClock.elapsedRealtime() // SW times the camera work only, comparable with v83
             val start = previewFrameNo
             val ready = readyNo
             val since = SystemClock.elapsedRealtime()
@@ -217,7 +234,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                         val took = SystemClock.elapsedRealtime() - tapped
                         android.util.Log.i("IrisCam", "SWITCH $label: $took ms")
                         lastSwitchMs = took // shown in the load readout
-                        cover.animate().alpha(0f).scaleX(1.06f).scaleY(1.06f).setDuration(120).setInterpolator(android.view.animation.DecelerateInterpolator()).withEndAction {
+                        cover.animate().alpha(0f).setDuration(140).setInterpolator(android.view.animation.DecelerateInterpolator()).withEndAction {
                             root.removeView(cover)
                             if (swap === cover) swap = null
                         }.start()
@@ -227,7 +244,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             ui.postDelayed(wait, 16)
             Unit
         }
-        cover.postOnAnimation { cover.postOnAnimation(begin) }
+        zoomer?.start()
+        ui.postDelayed(begin, 60L) // the zoom carries on while the camera closes and reopens
     }
 
     /** Writes the state to logcat whenever the preview falls under 10 fps, to find the cause of stalls. */
@@ -628,6 +646,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     override fun onResume() {
+        activityResumed = true
         ChatLog.onNew = ::onChatLine
         SmartName.refreshPlace(this)
         if (!wbReminded && !WbStore.auto(this) && (WbStore.ageDays(this) ?: 0) >= 21) {
@@ -676,6 +695,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     override fun onPause() {
+        activityResumed = false
         runCatching { (getSystemService(SENSOR_SERVICE) as SensorManager).unregisterListener(gravityListener) }
         ui.removeCallbacks(ticker)
         cam.onPreviewFrame = null
@@ -3602,16 +3622,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
             .show().also { Ui.sheet(it) }
     }
 
-    private fun highlightItem(): Pair<String, () -> Unit> =
-        "Highlight-weighted metering: ${if (cfg.highlightMeter) "On" else "Off"}" to {
-            cfg.highlightMeter = !cfg.highlightMeter
-            cfgDirty = true
-            store.save("last", cfg)
-            cam.resetHighlightMeter()
-            toast(
-                if (cfg.highlightMeter) "Highlight metering on: exposure comes down when highlights clip"
-                else "Highlight metering off"
-            )
+    private fun meteringItem(): Pair<String, () -> Unit> =
+        "Metering: ${listOf("Matrix", "Spot", "Centre weighted", "Highlight")[cfg.metering]}" to {
+            choose("Metering", listOf("Matrix", "Spot", "Centre weighted", "Highlight")) {
+                cfg.metering = it
+                cfgDirty = true
+                store.save("last", cfg)
+                cam.resetHighlightMeter()
+            }
         }
 
     private fun sensorSettingsItem(): Pair<String, () -> Unit> =
@@ -3898,7 +3916,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun videoImageItems(): List<Pair<String, () -> Unit>> = listOf(
         videoSaturationItem(),
-        highlightItem(),
+        meteringItem(),
         sensorOutputItem(),
         sensorSettingsItem(),
         "Shutter angle: ${shutterAngleLabel()}" to { pickShutterAngle() },
@@ -4209,7 +4227,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun photoImageItems(): List<Pair<String, () -> Unit>> = listOf(
-        highlightItem(),
+        meteringItem(),
         sensorOutputItem(),
         sensorSettingsItem(),
         edgeItem(false),
@@ -4325,7 +4343,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     /** Items that live on the Settings page instead of in the IMAGE / TOOLS menus. */
     private val SETTINGS_KEYS = listOf(
-        "JPEG quality", "Highlight-weighted metering", "Edge enhancement", "Contrast by lens", "Anti-flicker",
+        "JPEG quality", "Edge enhancement", "Contrast by lens", "Anti-flicker",
         "Chromatic aberration", "Portrait photo model", "App UI", "Skin-tone protection", "Location tag", "Histogram",
         "Haptic feedback", "Load readout", "Check for updates", "Auto LUT strength", "Photo preview", "Video preview", "2x method", "ZSL", "Autofocus", "1.4x button"
     )
@@ -4482,13 +4500,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
         Menu.show(this, "Image", listOf(
             Menu.Section("Noise reduction", listOf("Noise")),
             Menu.Section("Colour and tone", listOf("Colours", "Video saturation", "Contrast by lens")),
-            Menu.Section("Exposure", listOf("Shutter angle", "Highlight", "Anti-flicker", "Fast moving")),
+            Menu.Section("Exposure", listOf("Metering", "Shutter angle", "Anti-flicker", "Fast moving")),
             Menu.Section("Detail and stability", listOf("Stabilization", "Video stabilization", "Edge", "Chromatic")),
             Menu.Section("Sensor", listOf("Sensor")),
             Menu.Section("Portrait", listOf("Portrait"))
         ), fullScreen = false, searchable = false, closesMenu = { it.startsWith("Sensor") }) { imageItems().filterNot { inSettings(it.first) } }
     }
 
+    private fun eyeQuality() = getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("eye_q", 2).coerceIn(0, 3)
     private var eyePoint = floatArrayOf(0.5f, 0.38f)
     private fun portraitEye() = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("portrait_eye", false)
 
@@ -4573,6 +4592,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 if (cfg.zsl) "ZSL on: photos use the frames the camera already buffered, so the shutter feels instant"
                 else "ZSL off: each photo is exposed fresh when you press the shutter"
             )
+        },
+        "Autofocus eye quality: ${listOf("Low", "Medium", "High", "Excellent")[eyeQuality()]}" to {
+            choose("Eye autofocus quality", listOf("Low", "Medium", "High", "Excellent")) {
+                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("eye_q", it).apply()
+            }
         },
         "Autofocus: ${if (cfg.afFast) "Fast" else "Smooth"}" to {
             cfg.afFast = !cfg.afFast
@@ -4878,9 +4902,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
         lensSelectorChip.contentDescription = "Current lens " + currentLensLabel() + ". Tap to switch lenses."
     }
 
+    /** Sensor width over focal length: larger means a wider view. */
+    private fun viewWidth(id: String): Float = runCatching {
+        val c = getSystemService(android.hardware.camera2.CameraManager::class.java).getCameraCharacteristics(id)
+        c.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)!!.width /
+            c.get(android.hardware.camera2.CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)!![0]
+    }.getOrDefault(1f)
+
     private fun switchLens(id: String) {
         if (!idle() || id !in cam.cameraIds || cfg.cameraId == id) return
-        smoothSwitch("Switching lens") { applyLens(id) }
+        smoothSwitch("Switching lens", if (viewWidth(id) < viewWidth(cfg.cameraId)) 0.86f else 1.16f) { applyLens(id) }
     }
 
     private fun applyLens(id: String) {
@@ -5021,7 +5052,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun switchMode() {
         if (!idle()) return
         cancelCountdown()
-        smoothSwitch(if (cfg.mode == 0) "Photo" else "Video") { applyModeSwitch() }
+        smoothSwitch(if (cfg.mode == 0) "Photo" else "Video", if (cfg.mode == 1) 1.16f else 0.86f) { applyModeSwitch() }
     }
 
     private fun applyModeSwitch() {
@@ -6049,11 +6080,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // between detections the green box keeps moving along the Kalman prediction (only while Eye AF is on)
         if (eyeFaceStreak > 3 && eyeMisses < 3) eyeFilter.predict(now)?.let { eyeView.show(it.first, it.second) }
         // Accurate and quick while recording video and in photo mode; relaxed in video standby.
-        val accurate = cam.recording || cfg.mode == 1
-        val gap = if (thermal >= 3) 1000L else if (thermal >= 2) 400L else if (accurate) (if (cam.recording || eyeFaceStreak > 0) 60L else 200L) else 300L // no face in view: scan slowly (cooler standby)
+        val q = eyeQuality()
+        val accurate = q == 3 || (q == 2 && (cam.recording || cfg.mode == 1))
+        eyeTracker.quality = q
+        cam.eyeQuality = q
+        val gap = if (thermal >= 3) 1000L else if (thermal >= 2) 400L else if (q == 3) (if (eyeFaceStreak > 0) 33L else 120L) else if (accurate) (if (cam.recording || eyeFaceStreak > 0) 60L else 200L) else if (q == 0) 500L else if (q == 1) (if (cam.recording) 110L else 300L) else 300L // no face in view: scan slowly (cooler standby)
         if (now - lastEyeMs < gap || eyeTracker.isBusy) return
         lastEyeMs = now
-        val w = 480
+        val w = if (q == 3) 640 else if (q == 0) 360 else 480
         val h = (w.toFloat() * tv.height / tv.width).toInt().coerceAtLeast(2)
         val bmp = try {
             Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { PreviewGrab.fill(tv, it) }
@@ -6063,7 +6097,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // Stage 2 (accurate mode): the face box found here is cut out of a bigger copy and searched again for the eye.
         val refine: (() -> Bitmap?)? = if (!accurate) null else {
             {
-                val bw = 640
+                val bw = if (q == 3) 960 else 640
                 val bh = (bw.toFloat() * tv.height / tv.width).toInt().coerceAtLeast(2)
                 try {
                     Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888).also { PreviewGrab.fill(tv, it) }

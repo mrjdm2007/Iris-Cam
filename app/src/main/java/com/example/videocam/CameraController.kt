@@ -1628,6 +1628,7 @@ class CameraController(
             val evTarget = effectiveEv()
             val evNow = if (cfg.gentleExposure) ramp(rampEv, evTarget.toDouble()).roundToInt().coerceIn(evRange.lower, evRange.upper) else evTarget
             b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, evNow)
+            applyMetering(b)
             // Once recording starts, exposure is held; it only moves when the exposure slider (EV) is moved.
             if ((aeLock && aeLockAvail) || recordingAeLock(evTarget)) b.set(CaptureRequest.CONTROL_AE_LOCK, true)
         }
@@ -2015,7 +2016,7 @@ class CameraController(
         ) {
             lastResult = res
             res.get(CaptureResult.SENSOR_TIMESTAMP)?.let { trackSensorDrops(it) }
-            if (cfg.highlightMeter) {
+            if ((cfg.metering == 3)) {
                 if (!recording && !cfg.manualExposure) adjustHighlights() // exposure is held while recording
             } else if (highlightOffset != 0) {
                 highlightOffset = 0
@@ -2039,7 +2040,7 @@ class CameraController(
                 hwFaces = seen.map { Rect(it.bounds) }
                 hwFacesAtMs = SystemClock.elapsedRealtime()
             }
-            grade.wantClipStats = cfg.highlightMeter || gaOn
+            grade.wantClipStats = (cfg.metering == 3) || gaOn
             tickPortraitRamp()
             if (cfg.cameraId == "5" && Build.VERSION.SDK_INT >= 28) {
                 val physicalId = res.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
@@ -2226,7 +2227,26 @@ class CameraController(
     private var hlLastRelax = 0L
 
     private fun effectiveEv(): Int =
-        (cfg.ev + if (cfg.highlightMeter) highlightOffset else 0).coerceIn(evRange.lower, evRange.upper)
+        (cfg.ev + if ((cfg.metering == 3)) highlightOffset else 0).coerceIn(evRange.lower, evRange.upper)
+
+    /** AE regions for spot and centre-weighted metering. Matrix and highlight leave the camera's own metering. */
+    private fun applyMetering(b: CaptureRequest.Builder) {
+        val max = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
+        if (highSpeed || max <= 0 || cfg.metering !in 1..2) return
+        val a = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
+        val crop = if (zoom > 1f && (Build.VERSION.SDK_INT < 30 || cfg.zoomMethod != 0)) zoom else 1f
+        fun box(f: Float, weight: Int): MeteringRectangle {
+            val w = (a.width() * f / crop).toInt()
+            val h = (a.height() * f / crop).toInt()
+            return MeteringRectangle((a.width() - w) / 2, (a.height() - h) / 2, w, h, weight)
+        }
+        val regions = when {
+            cfg.metering == 1 -> arrayOf(box(0.09f, 1000))
+            max >= 2 -> arrayOf(box(0.4f, 800), box(0.95f, 200))
+            else -> arrayOf(box(0.55f, 1000))
+        }
+        b.set(CaptureRequest.CONTROL_AE_REGIONS, regions)
+    }
 
     fun resetHighlightMeter() {
         highlightOffset = 0
@@ -2284,6 +2304,7 @@ class CameraController(
     private var lastRegionMs = 0L
     private var clearPending = false
 
+    @Volatile var eyeQuality = 2
     fun setEyeRadial(x: Float, y: Float) { crop?.setEyeRadial(x, y) }
 
     fun setEyeFocus(nx0: Float, ny0: Float, sizeFrac: Float = 0.05f) {
@@ -2302,7 +2323,7 @@ class CameraController(
         if (recording) {
             // Smooth focus transitions: while recording the target is low-pass filtered and re-aimed at most once
             // every 0.35 s, so a subject turning toward the camera never makes the lens snap or hunt.
-            if (nowMs - lastRegionMs < 350L) return
+            if (nowMs - lastRegionMs < (if (eyeQuality == 3) 200L else 350L)) return
             if (smValid) {
                 nx = smX + (nx0 - smX) * 0.55f
                 ny = smY + (ny0 - smY) * 0.55f
@@ -2339,7 +2360,7 @@ class CameraController(
         if (r.width() <= 0 || r.height() <= 0) return
         val old = faceRegion
         // only re-aim when the target has really moved (half a box), so autofocus doesn't hunt
-        val thr = maxOf(a.width() * 0.012f, half * 0.5f) * (if (recording) 1.5f else 1f)
+        val thr = maxOf(a.width() * 0.012f, half * (if (eyeQuality == 3) 0.3f else 0.5f)) * (if (recording) 1.5f else 1f)
         val moved = old == null ||
             abs(old.rect.centerX() - r.centerX()) > thr ||
             abs(old.rect.centerY() - r.centerY()) > thr ||
@@ -2746,6 +2767,7 @@ class CameraController(
                 }
             )
             b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, effectiveEv())
+            applyMetering(b)
             if (aeLock && aeLockAvail) b.set(CaptureRequest.CONTROL_AE_LOCK, true)
         }
         if (capture && forceStrobe) b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_SINGLE)
@@ -3601,10 +3623,10 @@ class CameraController(
             else handler.post { ui.onMessage("Portrait Photo Mode could not detect a clear subject; saved without blur.") }
         }
         if (sh.eyeWanted) { // photo-only eye radial blur, centred on the eye found in this very photo
-            val e = PhotoEyeBlur.findEye(out) ?: sh.eye
+            val e = PhotoEyeBlur.findEye(out, sh.eye) ?: sh.eye
             if (e == null) handler.post { ui.onMessage("No face found: photo saved without eye blur") }
             else {
-                val eb = runCatching { PhotoEyeBlur.apply(out, e[0], e[1]) }.getOrNull()
+                val eb = runCatching { PhotoEyeBlur.apply(out, e[0], e[1], e.getOrElse(2) { 0f }) }.getOrNull()
                 if (eb != null) { out.recycle(); out = eb }
                 else handler.post { ui.onMessage("Eye radial blur could not run on this photo") }
             }

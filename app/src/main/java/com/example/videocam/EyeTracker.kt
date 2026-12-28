@@ -135,6 +135,13 @@ class EyeTracker {
 
     /** Which eye was chosen last (-1 = left in the picture, 1 = right); kept until the head clearly turns the other way. */
     private var lastSide = 0
+    @Volatile var quality = 2
+    private val fine by lazy {
+        FaceDetection.getClient(
+            FaceDetectorOptions.Builder().setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+                .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL).setMinFaceSize(0.15f).build()
+        )
+    }
 
     @Volatile
     var isBusy = false
@@ -221,7 +228,7 @@ class EyeTracker {
                     }
                     val first = EyeDetection((eye.x / w).coerceIn(0f, 1f), (eye.y / h).coerceIn(0f, 1f), cx, cy, fw, fh, true, faces.size)
                     // small face only: look again on a bigger crop for a more exact eye position
-                    val big = if (refine != null && fw < 0.30f) try { refine() } catch (_: Throwable) { null } else null
+                    val big = if (refine != null && fw < (if (quality == 3) 0.55f else 0.30f)) try { refine() } catch (_: Throwable) { null } else null
                     if (big == null) finish(first) else refineEye(big, bb, w, h, first, ::finish)
                 }
                 .addOnFailureListener {
@@ -250,7 +257,7 @@ class EyeTracker {
             finish(first)
             return
         }
-        faceDetector.process(InputImage.fromBitmap(crop, 0))
+        (if (quality == 3) fine else faceDetector).process(InputImage.fromBitmap(crop, 0))
             .addOnSuccessListener { faces ->
                 val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
                 val eye = if (face != null) eyeOf(face, crop.width / 2f) else null
@@ -269,6 +276,7 @@ class EyeTracker {
     fun close() {
         try {
             faceDetector.close()
+            if (quality == 3) fine.close()
         } catch (_: Throwable) {
         }
     }

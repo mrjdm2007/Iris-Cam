@@ -68,7 +68,7 @@ data class Config(
     var logId: Int = 0,             // 0 = off, else ColourProfiles.LOGC3 / LOGC4 / AGX; the look goes on top
     var micId: Int = -1,
     var audioSource: Int = 0,        // 0 = camcorder, 1 = mic, 2 = unprocessed
-    var grid: Int = 7,
+    var grid: Int = 11,
     var ratio: Int = 0,              // cinematic shape of the video resolution (index into Ratios), 0 = 16:9
     var gridFlip: Int = 0,
     var previewP: Int = 540,         // video preview stream height: 540p by default (light on the GPU/CPU)
@@ -125,7 +125,7 @@ data class Config(
     var photoEdgeLevel: Int = 1,     // photo edge enhancement: 0 off, 1 standard (camera default), 2 high
     var sensorOutput: Boolean = false, // image menu: no processing (sensor output); portrait and bokeh stay on
     var zsl: Boolean = true,             // Tools > ZSL: zero shutter lag for ordinary JPEG photos (where the camera supports it)
-    var highlightMeter: Boolean = true,  // highlight-weighted metering: exposure follows how much of the picture clips
+    var metering: Int = 3,             // 0 matrix, 1 spot, 2 centre weighted, 3 highlight // highlight-weighted metering: exposure follows how much of the picture clips
     var videoSaturation: Int = 100,      // video saturation in %, 100 = the camera's own colours (works through the GPU renderer)
     var outH: Int = 0,                 // 0 = record at the camera size; otherwise record this height (16:9) rendered by the GPU
     var portraitVideo: Boolean = false, // video: subtle background blur from selfie segmentation (1080p30 and below)
@@ -286,7 +286,7 @@ data class Config(
         photoEdgeLevel = o.photoEdgeLevel
         sensorOutput = o.sensorOutput
         zsl = o.zsl
-        highlightMeter = o.highlightMeter
+        metering = o.metering
         videoSaturation = o.videoSaturation
         outH = o.outH
         portraitVideo = o.portraitVideo
@@ -403,7 +403,7 @@ data class Config(
         .put("photoEdgeLevel", photoEdgeLevel)
         .put("sensorOutput", sensorOutput)
         .put("zsl", zsl)
-        .put("highlightMeter", highlightMeter)
+        .put("metering", metering)
         .put("videoSaturation", videoSaturation)
         .put("outH", outH)
         .put("portraitVideo", portraitVideo)
@@ -523,7 +523,7 @@ data class Config(
                 logId = o.optInt("logId", 0).let { if (it in 43..45) it else 0 },
                 micId = o.optInt("micId", d.micId),
                 audioSource = o.optInt("audioSource", d.audioSource),
-                grid = o.optInt("grid", d.grid),
+                grid = o.optInt("grid", d.grid).let { if (oldVersion < 25 && it == 7) 11 else it },
                 ratio = o.optInt("ratio", d.ratio),
                 gridFlip = o.optInt("gridFlip", d.gridFlip),
                 // v19: the untouched 720p default becomes 480p; an explicit 1080p/480p choice is kept
@@ -582,7 +582,7 @@ data class Config(
                 photoEdgeLevel = o.optInt("photoEdgeLevel", d.photoEdgeLevel).coerceIn(0, 2),
                 sensorOutput = o.optBoolean("sensorOutput", d.sensorOutput),
                 zsl = o.optBoolean("zsl", d.zsl),
-                highlightMeter = if (oldVersion < 23) true else o.optBoolean("highlightMeter", d.highlightMeter),
+                metering = o.optInt("metering", if (oldVersion < 23 || o.optBoolean("highlightMeter", true)) 3 else 0).coerceIn(0, 3),
                 videoSaturation = o.optInt("videoSaturation", d.videoSaturation).coerceIn(0, 200),
                 outH = o.optInt("outH", d.outH).coerceIn(0, 2160),
                 portraitVideo = o.optBoolean("portraitVideo", d.portraitVideo),
@@ -613,7 +613,7 @@ data class Config(
                 superSteady = o.optBoolean("superSteady", false),
                 superSteadyHeavy = o.optBoolean("superSteadyHeavy", false),
                 superSteadyInvert = o.optBoolean("superSteadyInvert", false),
-                ver = maxOf(24, o.optInt("ver", d.ver)) // stamp the current schema so one-time migrations do not repeat
+                ver = maxOf(25, o.optInt("ver", d.ver)) // stamp the current schema so one-time migrations do not repeat
             )
         }
     }
