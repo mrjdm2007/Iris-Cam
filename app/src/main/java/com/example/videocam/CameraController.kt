@@ -2004,7 +2004,12 @@ class CameraController(
             liveFocus = res.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: -1f
             afStateNow = res.get(CaptureResult.CONTROL_AF_STATE) ?: -1
             aeStateNow = res.get(CaptureResult.CONTROL_AE_STATE) ?: -1
-            liveFaceCount = res.get(CaptureResult.STATISTICS_FACES)?.size ?: 0
+            val seen = res.get(CaptureResult.STATISTICS_FACES)
+            liveFaceCount = seen?.size ?: 0
+            if (!seen.isNullOrEmpty()) {
+                hwFaces = seen.map { Rect(it.bounds) }
+                hwFacesAtMs = SystemClock.elapsedRealtime()
+            }
             grade.wantClipStats = cfg.highlightMeter || gaOn
             tickPortraitRamp()
             if (cfg.cameraId == "5" && Build.VERSION.SDK_INT >= 28) {
@@ -2279,45 +2284,25 @@ class CameraController(
         } else {
             smValid = false
         }
-        val full = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
-        val a = if (cfg.mode == 0 && zoom > 1f && (Build.VERSION.SDK_INT < 30 || cfg.zoomMethod != 0)) {
-            val zw = (full.width() / zoom).toInt()
-            val zh = (full.height() / zoom).toInt()
-            Rect((full.width() - zw) / 2, (full.height() - zh) / 2, (full.width() + zw) / 2, (full.height() + zh) / 2)
-        } else full
-        val sensor = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-        val x: Float
-        val y: Float
-        when ((sensor - displayDegrees() + 360) % 360) {
-            180 -> {
-                x = 1f - nx
-                y = 1f - ny
-            }
-            90 -> {
-                x = ny
-                y = 1f - nx
-            }
-            270 -> {
-                x = 1f - ny
-                y = nx
-            }
-            else -> {
-                x = nx
-                y = ny
-            }
-        }
-        val ar = lastPreview.width.toFloat() / lastPreview.height
-        val aa = a.width().toFloat() / a.height()
-        val cw = if (ar >= aa) a.width() else (a.height() * ar).toInt()
-        val chh = if (ar >= aa) (a.width() / ar).toInt() else a.height()
-        val left = a.left + (a.width() - cw) / 2
-        val top = a.top + (a.height() - chh) / 2
-        val cx = left + (x * cw).toInt()
-        val cy = top + (y * chh).toInt()
+        val p = toSensor(nx, ny) ?: return
+        val a = p.array
+        var cx = p.x
+        var cy = p.y
         // face stage: a box about the size of the face; eye stage: a smaller box on the eye inside the face
         // sizeFrac is a share of the preview's width, which is the sensor's short side in portrait
-        val across = if ((sensor - displayDegrees() + 360) % 180 == 90) chh else cw
-        val half = (across * sizeFrac.coerceIn(0.03f, 0.60f) / 2f).toInt()
+        var half = (p.across * sizeFrac.coerceIn(0.03f, 0.60f) / 2f).toInt()
+        trustedFaces()?.let { faces ->
+            // a target outside every face the camera sees (a shoulder) is never focused on
+            if (faces.isEmpty()) return
+            val inside = faces.firstOrNull { it.contains(cx, cy) }
+            if (inside != null) half = min(half, inside.width() / 2)
+            else {
+                val big = faces.maxByOrNull { it.width() * it.height() } ?: return
+                cx = big.centerX()
+                cy = big.centerY()
+                half = (big.width() * 0.4f).toInt()
+            }
+        }
         val r = Rect(
             max(cx - half, a.left), max(cy - half, a.top),
             min(cx + half, a.right - 1), min(cy + half, a.bottom - 1)
@@ -2338,6 +2323,57 @@ class CameraController(
                 rescanAf()
             }
         }
+    }
+
+    @Volatile private var hwFaces: List<Rect> = emptyList()
+    @Volatile private var hwFacesAtMs = 0L
+
+    /** The camera's face boxes: current ones, empty just after they vanish, null when it reports none (then ML Kit alone decides). */
+    private fun trustedFaces(): List<Rect>? {
+        val age = SystemClock.elapsedRealtime() - hwFacesAtMs
+        return when {
+            age < 600L -> hwFaces
+            age < 2_500L -> emptyList()
+            else -> null
+        }
+    }
+
+    private class SensorPoint(val x: Int, val y: Int, val array: Rect, val across: Int)
+
+    /** A point of the preview (fractions) in sensor coordinates. The selfie preview is mirrored. */
+    private fun toSensor(nx0: Float, ny: Float): SensorPoint? {
+        val full = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return null
+        val a = if (cfg.mode == 0 && zoom > 1f && (Build.VERSION.SDK_INT < 30 || cfg.zoomMethod != 0)) {
+            val zw = (full.width() / zoom).toInt()
+            val zh = (full.height() / zoom).toInt()
+            Rect((full.width() - zw) / 2, (full.height() - zh) / 2, (full.width() + zw) / 2, (full.height() + zh) / 2)
+        } else full
+        val sensor = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        val front = chars.get(CameraCharacteristics.LENS_FACING) == CameraMetadata.LENS_FACING_FRONT
+        val nx = if (front) 1f - nx0 else nx0
+        val turn = (sensor + (if (front) displayDegrees() else -displayDegrees()) + 360) % 360
+        val x: Float
+        val y: Float
+        when (turn) {
+            180 -> { x = 1f - nx; y = 1f - ny }
+            90 -> { x = ny; y = 1f - nx }
+            270 -> { x = 1f - ny; y = nx }
+            else -> { x = nx; y = ny }
+        }
+        val ar = lastPreview.width.toFloat() / lastPreview.height
+        val aa = a.width().toFloat() / a.height()
+        val cw = if (ar >= aa) a.width() else (a.height() * ar).toInt()
+        val chh = if (ar >= aa) (a.width() / ar).toInt() else a.height()
+        val cx = a.left + (a.width() - cw) / 2 + (x * cw).toInt()
+        val cy = a.top + (a.height() - chh) / 2 + (y * chh).toInt()
+        return SensorPoint(cx, cy, a, if (turn % 180 == 90) chh else cw)
+    }
+
+    /** True when this preview point lies in the upper part of a face box the camera sees (or it reports none). */
+    fun eyeInFace(nx: Float, ny: Float): Boolean {
+        val faces = trustedFaces() ?: return true
+        val p = toSensor(nx, ny) ?: return true
+        return faces.any { it.contains(p.x, p.y) }
     }
 
     private var tapMs = 0L

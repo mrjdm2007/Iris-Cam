@@ -2880,6 +2880,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             put("zoomPanel", left, bottomEdge - planSize("zoomPanel")[1], true)
             val laneBottom = topOf("zoomPanel", bottomEdge) - g
             put("exposurePanel", left, laneBottom - planSize("exposurePanel")[1], true)
+            // gear above the exposure wheel, the same on every lens
+            put("toolMore", left, topOf("exposurePanel", laneBottom) - g - planSize("toolMore")[1], true)
             val rc = planSize("rec")
             put("rec", (W * 0.655f - rc[0] / 2f).roundToInt(), laneBottom - rc[1], true)
             val md = planSize("mode")
@@ -6079,7 +6081,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 // don't wait for the 250 ms UI tick while the face is being confirmed
                 if (eyeFaceStreak <= 3) { ui.removeCallbacks(eyeKick); ui.postDelayed(eyeKick, 70L) }
                 val faceBox = (det.faceW * 0.8f).coerceIn(0.08f, 0.35f)
-                if (det.hasEye && eyeLensOk && eyeFaceStreak > 3) {
+                if (det.hasEye && eyeLensOk && eyeFaceStreak > 3 && cam.eyeInFace(det.eyeX, det.eyeY)) {
                     // person check for the eye radial blur: this same eye-AF detection in 10 consecutive frames, barely moving
                     val person = personConfirm.push(det.faceCx, det.faceCy, det.faceW)
                     // Face AF first (a big, steady target); once the eye has settled, a small box on the eye.

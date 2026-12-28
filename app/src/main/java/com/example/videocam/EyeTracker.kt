@@ -144,6 +144,11 @@ class EyeTracker {
     private fun eyeOf(face: com.google.mlkit.vision.face.Face, centerX: Float): android.graphics.PointF? {
         val a = face.getLandmark(FaceLandmark.LEFT_EYE)?.position
         val b = face.getLandmark(FaceLandmark.RIGHT_EYE)?.position
+        val box = face.boundingBox
+        fun upper(p: android.graphics.PointF) = p.x > box.left && p.x < box.right && p.y > box.top && p.y < box.top + box.height() * 0.65f
+        // a shoulder or a fold of cloth taken for a face has no plausible pair of eyes
+        if (a == null || b == null || !upper(a) || !upper(b)) return null
+        if (Math.abs(face.headEulerAngleY) < 25f && Math.hypot((a.x - b.x).toDouble(), (a.y - b.y).toDouble()) < box.width() * 0.22) return null
         return when {
             a != null && b != null -> {
                 val leftInImage = if (a.x <= b.x) a else b
