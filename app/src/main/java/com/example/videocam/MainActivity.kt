@@ -171,6 +171,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
+    private val SWITCH_IN_MS = 170L
+    private val SWITCH_OUT_MS = 240L
     private var swap: View? = null
     private var activityResumed = false
     private var lastSwitchMs = 0L
@@ -183,14 +185,22 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val w = tv.width
         val h = tv.height
         val shot = if (tv.isAvailable && w > 48 && h > 48) runCatching { tv.getBitmap(w / 4, h / 4) }.getOrNull() else null
-        // Full-screen tap blocker; the frozen frame inside it is clipped to the preview and zooms like a stock camera.
-        val cover = FrameLayout(this).apply { isClickable = true }
+        // The frozen frame sits just above the preview and *under* the controls, so the HUD never blinks out.
+        // A separate clear view on top swallows taps until the switch is done.
+        val cover = FrameLayout(this)
+        val blocker = View(this).apply { isClickable = true }
+        fun clear() {
+            root.removeView(cover)
+            root.removeView(blocker)
+            if (swap === cover) swap = null
+        }
         var zoomer: android.animation.ValueAnimator? = null
         if (shot != null) {
             val at = IntArray(2); tv.getLocationInWindow(at)
             val base = IntArray(2); root.getLocationInWindow(base)
             val left = at[0] - base[0]
             val top = at[1] - base[1]
+            val clip = android.graphics.Rect(left, top, left + w, top + h)
             val still = android.graphics.Matrix().apply {
                 setScale(w.toFloat() / shot.width, h.toFloat() / shot.height)
                 postConcat(tv.getTransform(null))
@@ -201,37 +211,44 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 scaleType = ImageView.ScaleType.MATRIX
                 imageMatrix = still
                 setImageBitmap(shot)
-                clipBounds = android.graphics.Rect(left, top, left + w, top + h)
+                clipBounds = clip
             }
             cover.addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
-            // the sharp frame melts into a soft one instead of jumping straight to a blur
+            // a real GPU blur where the phone has one; older phones get a filtered quarter-size copy
+            val blurred = if (Build.VERSION.SDK_INT >= 31) shot else {
+                val half = android.graphics.Bitmap.createScaledBitmap(shot, maxOf(2, shot.width / 2), maxOf(2, shot.height / 2), true)
+                android.graphics.Bitmap.createScaledBitmap(half, maxOf(2, half.width / 2), maxOf(2, half.height / 2), true)
+            }
+            val softBase = android.graphics.Matrix(still).apply { preScale(shot.width.toFloat() / blurred.width, shot.height.toFloat() / blurred.height) }
             val soft = ImageView(this).apply {
                 scaleType = ImageView.ScaleType.MATRIX
-                val small = android.graphics.Bitmap.createScaledBitmap(shot, maxOf(2, shot.width / 6), maxOf(2, shot.height / 6), true)
-                setImageBitmap(small)
-                imageMatrix = android.graphics.Matrix(still).apply { preScale(shot.width.toFloat() / small.width, shot.height.toFloat() / small.height) }
-                clipBounds = android.graphics.Rect(left, top, left + w, top + h)
+                setImageBitmap(blurred)
+                imageMatrix = softBase
+                clipBounds = clip
                 alpha = 0f
+                if (Build.VERSION.SDK_INT >= 31) setRenderEffect(android.graphics.RenderEffect.createBlurEffect(
+                    dp(18).toFloat(), dp(18).toFloat(), android.graphics.Shader.TileMode.CLAMP))
             }
-            val softBase = android.graphics.Matrix(soft.imageMatrix)
             cover.addView(soft, FrameLayout.LayoutParams(MATCH, MATCH))
-            soft.animate().alpha(1f).setDuration(100).start()
-            zoomer = android.animation.ValueAnimator.ofFloat(1f, zoomTo).apply {
-                duration = 190
+            soft.animate().alpha(1f).setDuration(SWITCH_IN_MS).start()
+            // only ever scale up: shrinking the frame showed a black border around it
+            val end = if (zoomTo > 1f) 1.08f else 1.03f
+            zoomer = android.animation.ValueAnimator.ofFloat(1f, end).apply {
+                duration = SWITCH_IN_MS
                 interpolator = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
                 addUpdateListener {
                     val k = it.animatedValue as Float
-                    image.imageMatrix = android.graphics.Matrix(still).apply { postScale(k, k, left + w / 2f, top + h / 2f) }
-                    soft.imageMatrix = android.graphics.Matrix(softBase).apply { postScale(k, k, left + w / 2f, top + h / 2f) }
+                    image.imageMatrix = android.graphics.Matrix(still).apply { postScale(k, k, clip.exactCenterX(), clip.exactCenterY()) }
+                    soft.imageMatrix = android.graphics.Matrix(softBase).apply { postScale(k, k, clip.exactCenterX(), clip.exactCenterY()) }
                 }
             }
         } else cover.setBackgroundColor(Color.BLACK)
         swap = cover
-        root.addView(cover, lp(MATCH, MATCH, Gravity.CENTER))
+        root.addView(cover, root.indexOfChild(tv) + 1, lp(MATCH, MATCH, Gravity.CENTER))
+        root.addView(blocker, lp(MATCH, MATCH, Gravity.CENTER))
         val begin = Runnable {
             if (!activityResumed) { // left the app during the zoom: never touch the camera now
-                root.removeView(cover)
-                if (swap === cover) swap = null
+                clear()
                 return@Runnable
             }
             val tapped = SystemClock.elapsedRealtime() // SW times the camera work only, comparable with v83
@@ -248,10 +265,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
                         val took = SystemClock.elapsedRealtime() - tapped
                         android.util.Log.i("IrisCam", "SWITCH $label: $took ms")
                         lastSwitchMs = took // shown in the load readout
-                        cover.animate().alpha(0f).setDuration(130).setInterpolator(android.view.animation.AccelerateDecelerateInterpolator()).withEndAction {
-                            root.removeView(cover)
-                            if (swap === cover) swap = null
-                        }.start()
+                        cover.animate().alpha(0f).setDuration(SWITCH_OUT_MS).setInterpolator(android.view.animation.AccelerateDecelerateInterpolator())
+                            .withEndAction { clear() }.start()
                     } else ui.postDelayed(this, 16)
                 }
             }
@@ -259,7 +274,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             Unit
         }
         zoomer?.start()
-        ui.postDelayed(begin, 80L) // the zoom carries on while the camera closes and reopens
+        // Restarting the camera can block the UI thread, so let the animation finish first.
+        ui.postDelayed(begin, SWITCH_IN_MS + 16)
     }
 
     /** Writes the state to logcat whenever the preview falls under 10 fps, to find the cause of stalls. */
