@@ -278,9 +278,9 @@ class CameraController(
 
     @Volatile
     var busy = false
+        private set
     /** RAW images still being developed: the session (and its reader) must not be rebuilt under them. */
     private val rawJobs = java.util.concurrent.atomic.AtomicInteger()
-        private set
     val jobs: Int get() = jobCount.get()
     /** True while a photo is still being processed (standby cut-outs pause so they don't compete with it). */
     val processing: Boolean get() = jobCount.get() > 0

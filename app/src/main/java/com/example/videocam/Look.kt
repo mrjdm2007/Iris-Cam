@@ -431,54 +431,22 @@ object Look {
      * Process in horizontal bands so full-resolution captures do not require
      * two additional full-frame pixel arrays.
      */
-    /** Scales a picture up to about [targetPixels] (never down), then sharpens a little to offset the softness. */
+    /** Scales a picture up to about [targetPixels] (never down): bicubic, then a halo-limited sharpen, band by band. */
     fun upscale(src: Bitmap, targetPixels: Long): Bitmap {
         val area = src.width.toLong() * src.height
         if (area >= targetPixels * 98 / 100) return src
         val f = Math.sqrt(targetPixels.toDouble() / area)
         val w = (src.width * f).toInt().coerceAtLeast(src.width)
         val h = (src.height * f).toInt().coerceAtLeast(src.height)
-        val big = Bitmap.createScaledBitmap(src, w, h, true)
-        // light unsharp mask, in bands so it stays within memory
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val amount = 0.45f
-        val band = 48
-        val buf = IntArray(w * (band + 2))
-        val res = IntArray(w * band)
-        var y = 0
-        while (y < h) {
-            val y0 = maxOf(0, y - 1)
-            val y1 = minOf(h, y + band + 1)
-            big.getPixels(buf, 0, w, 0, y0, w, y1 - y0)
-            val n = minOf(band, h - y)
-            for (r in 0 until n) {
-                val ry = y + r - y0
-                val up = maxOf(0, ry - 1)
-                val dn = minOf(y1 - y0 - 1, ry + 1)
-                for (x in 0 until w) {
-                    val xl = if (x > 0) x - 1 else 0
-                    val xr = if (x < w - 1) x + 1 else w - 1
-                    val c = buf[ry * w + x]
-                    val n0 = buf[ry * w + xl]
-                    val n1 = buf[ry * w + xr]
-                    val n2 = buf[up * w + x]
-                    val n3 = buf[dn * w + x]
-                    var px = c and 0xFF000000.toInt()
-                    var sh = 16
-                    while (sh >= 0) {
-                        val cv = (c shr sh) and 0xFF
-                        val avg = (((n0 shr sh) and 0xFF) + ((n1 shr sh) and 0xFF) + ((n2 shr sh) and 0xFF) + ((n3 shr sh) and 0xFF)) / 4f
-                        val v = (cv + (cv - avg) * amount).toInt().coerceIn(0, 255)
-                        px = px or (v shl sh)
-                        sh -= 8
-                    }
-                    res[r * w + x] = px
-                }
-            }
-            out.setPixels(res, 0, w, 0, y, w, n)
-            y += n
+        val plan = Upscaler.Plan(src.width, src.height, w, h)
+        val band = 64
+        Perf.parallelFor((h + band - 1) / band) { bi ->
+            val y0 = bi * band
+            val rows = minOf(band, h - y0)
+            val px = plan.band(y0, rows, 0.5f) { top, count, into -> src.getPixels(into, 0, src.width, 0, top, src.width, count) }
+            synchronized(out) { out.setPixels(px, 0, w, 0, y0, w, rows) }
         }
-        big.recycle()
         return out
     }
 }

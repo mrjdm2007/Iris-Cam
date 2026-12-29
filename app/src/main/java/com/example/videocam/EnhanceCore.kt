@@ -31,7 +31,8 @@ object EnhanceCore {
             sumY += y
             val hi = maxOf(r, g, b)
             sumSat += if (hi > 0f) (hi - minOf(r, g, b)) / hi else 0f
-            if (y > 0.05f && hi < 0.97f) { wr += r; wg += g; wb += b; wn++ }
+            // only near-neutral mid tones say something about the light's colour (not grass, sky or red walls)
+            if (y > 0.08f && hi < 0.95f && hi - minOf(r, g, b) < 0.35f * hi) { wr += r; wg += g; wb += b; wn++ }
         }
         fun percentile(q: Double): Float {
             var seen = 0
@@ -42,7 +43,12 @@ object EnhanceCore {
         val black = percentile(0.01).coerceAtMost(0.12f) * 0.8f
         val white = 1f - (1f - percentile(0.99).coerceAtLeast(0.80f)) * 0.8f
         val meanY = (sumY / px.size).toFloat()
-        val lift = ((0.45f - meanY) * 1.5f).coerceIn(0f, 0.5f)
+        // very dark scenes are night: lifting them fully would mostly raise noise
+        val night = ((meanY - 0.05f) / 0.15f).coerceIn(0.35f, 1f)
+        val lift = ((0.45f - meanY) * 1.5f).coerceIn(0f, 0.5f) * night
+        // a gentle S-curve only for flat pictures
+        val spread = percentile(0.95) - percentile(0.05)
+        val punch = ((0.65f - spread) * 0.6f).coerceIn(0f, 0.2f)
         val vib = (0.35f - (sumSat / px.size).toFloat()).coerceIn(0f, 0.3f)
         var gr = 1f; var gg = 1f; var gb = 1f
         if (wn > px.size / 10) {
@@ -57,7 +63,10 @@ object EnhanceCore {
             var r = level(ri, gr); var g = level(gi, gg); var b = level(bi, gb)
             val y = luma(r, g, b)
             if (y > 0f) {
-                val k = (y + lift * y * (1f - y) * (1f - y)) / y
+                val lifted = y + lift * y * (1f - y) * (1f - y)
+                val curved = lifted + punch * (lifted * lifted * (3f - 2f * lifted) - lifted)
+                // never scale past white in one channel, which would shift the hue
+                val k = minOf(curved / y, 1f / maxOf(r, g, b))
                 r *= k; g *= k; b *= k
             }
             val hi = maxOf(r, g, b)
@@ -148,8 +157,16 @@ object EnhanceCore {
             val w = weights(px)
             val n3 = N * N * N
             val out = FloatArray(n3 * 3)
-            for (c in 0..2) for (i in 0 until n3) {
-                out[i * 3 + c] = (w[0] * luts[0][c * n3 + i] + w[1] * luts[1][c * n3 + i] + w[2] * luts[2][c * n3 + i]).coerceIn(0f, 1f)
+            val step = 1f / (N - 1)
+            for (i in 0 until n3) {
+                val input = floatArrayOf((i % N) * step, (i / N % N) * step, (i / (N * N)) * step)
+                // ease off in the brightest tones so skies and lamps keep their detail
+                val t = ((maxOf(input[0], input[1], input[2]) - 0.8f) / 0.2f).coerceIn(0f, 1f)
+                val keep = 1f - 0.6f * t * t * (3f - 2f * t)
+                for (c in 0..2) {
+                    val v = (w[0] * luts[0][c * n3 + i] + w[1] * luts[1][c * n3 + i] + w[2] * luts[2][c * n3 + i]).coerceIn(0f, 1f)
+                    out[i * 3 + c] = input[c] + (v - input[c]) * keep
+                }
             }
             return out
         }

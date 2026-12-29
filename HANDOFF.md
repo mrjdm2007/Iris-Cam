@@ -1,3 +1,7 @@
+# v89
+Fixed build error (`private set` moved back to `busy`). Upscale is now bicubic with a halo-limited sharpen. Auto Enhance: better white balance sampling, night guard, flat-scene contrast. AI Enhance: eased in highlights.
+Maths tested on the JVM; no Gradle build or device test.
+
 # v88
 Settings > Colour enhance: Off / Auto Enhance (thumbnail statistics to 33^3 LUT) / AI Enhance (Image-Adaptive-3DLUT classifier run in Kotlin, assets/models/enhance_3dlut.bin), strength 10-100. Applied to saved photos before looks; skipped for LOG, B&W and RAW-only. AI forward pass matched a numpy reference on the JVM. Weights were trained on MIT-Adobe FiveK: check the dataset terms before commercial use.
 Not verified: no Gradle build or device test.
