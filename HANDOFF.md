@@ -1,3 +1,41 @@
+# v88
+Settings > Colour enhance: Off / Auto Enhance (thumbnail statistics to 33^3 LUT) / AI Enhance (Image-Adaptive-3DLUT classifier run in Kotlin, assets/models/enhance_3dlut.bin), strength 10-100. Applied to saved photos before looks; skipped for LOG, B&W and RAW-only. AI forward pass matched a numpy reference on the JVM. Weights were trained on MIT-Adobe FiveK: check the dataset terms before commercial use.
+Not verified: no Gradle build or device test.
+
+# v87
+Upscale slider (Off, 16-36 MP). 2-frame HDR picks 0/-0.8 EV (bright) or 0/+0.8 EV (dark). No cooldown between shots; up to 12 JPEG or 4 RAW photos may process while shooting; volume presses are counted. Faster switch animation.
+AI colour was requested; not yet added (approach to be chosen).
+Not verified: no Gradle build or device test.
+
+# v86
+Chat bubbles no longer collapse to the width of the time stamp (words were clipped). Smoother photo/video and lens switch (sharp frame melts to soft, longer zoom and fade). Vignette slider for the four vintage film looks. JPEG/RAW switch in the gear drawer (photo). Volume shutter pressed during capture/processing is queued (one shot). Settings: upscale photos to about 24 MP (off by default).
+Not verified: no Gradle build or device test.
+
+# v83
+manager.openCamera now runs on cameraExec (shared with the background close, so they stay in order). Callbacks and all state stay on the main thread. Session creation and recorder setup are still on the main thread.
+Not verified: no Gradle build or device test.
+
+# v82
+Faster lens and photo/video switching: toggle delay 260 -> 130 ms, cover shown at once, reveal fade 240 -> 120 ms. Video file is created when recording starts, not at session setup (GlVideoRecorder.firstOutput is now a function). Switch time is logged ("SWITCH"), and shown as "SW" in the load readout. recover() and stop() hardened around the background camera close.
+Not verified: no Gradle build or device test.
+
+# v81
+Browser monitor: one-row header, fixed REC bar on phones, side controls on wide screens, histogram/zebras/peaking, A-B moves folded, ISO/shutter shown in Manual only. Camera close on lens/mode change moved off the main thread (open and session setup are still on it). Monitoring code moved to MainMonitoring.kt; private members of MainActivity are now internal for this.
+Not verified: no Gradle build or device test. Browser page tested in headless Chromium with mock data.
+
+# v80
+Portrait default plan now places toolMore (it never did: cause of the misplaced gear). Eye AF limited to the camera HAL face box, stricter landmark check, front-camera AF coordinates mirrored. Not tested on device.
+
+# v79
+Eye AF: one detector pass per frame, 480 px detection, holds through 3 missed frames, works with more than one face, correct eye-box size, correct AF region with crop zoom. Not tested on device.
+
+# v78
+Grids: Harmonic armature, Dynamic symmetry, Railman replace Rabatment and Safe area. Check for updates moved to Settings with a new page. Eye AF: an earlier tap no longer disables it; AF rescans when the box moves. Not tested on device.
+
+# v77
+Flash 100% uses the real strobe (AE precapture); double-exposure opacity/blend in Settings; themes replaced; eye AF no longer limited by focus distance; eye blur detects the face on the photo; gear position fixed; 3 grids; LOG note; Sound Studio hum removal + compressor; LUT-with-LOG removed.
+Not verified: no Gradle build or device test.
+
 # Formats: JPEG / RAW (DNG) / JPEG+RAW. HEIF, JPEG XL and 10-bit photo removed. Not built with Gradle or tested on device.
 
 # Iris Cam v64 (photo formats)
