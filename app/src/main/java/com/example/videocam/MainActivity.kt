@@ -207,7 +207,19 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         var zoomer: android.animation.ValueAnimator? = null
         val oldRect = previewRect()
-        var morph: ((Runnable) -> Unit) = { it.run() }
+        // the frame each mode showed last time, so the held picture can take the new shape before the camera restarts
+        val shapes = getSharedPreferences("switch_shapes", MODE_PRIVATE)
+        fun shapeKey(mode: Int) = "m${mode}_${root.width}x${root.height}"
+        fun remember(r: android.graphics.RectF) = shapes.edit().putString(shapeKey(cfg.mode), "${r.left},${r.top},${r.right},${r.bottom}").apply()
+        remember(oldRect)
+        val expected = if (label != "Photo" && label != "Video") null else runCatching {
+            val v = shapes.getString(shapeKey(1 - cfg.mode), null)!!.split(",").map { it.toFloat() }
+            android.graphics.RectF(v[0], v[1], v[2], v[3])
+        }.getOrNull()
+        fun differs(a: android.graphics.RectF, b: android.graphics.RectF) =
+            maxOf(Math.abs(a.left - b.left), Math.abs(a.top - b.top), Math.abs(a.right - b.right), Math.abs(a.bottom - b.bottom)) >= dp(4)
+        var glide: (android.graphics.RectF, Long, Runnable) -> Unit = { _, _, done -> done.run() }
+        var lead = SWITCH_IN_MS
         if (shot != null) {
             val at = IntArray(2); tv.getLocationInWindow(at)
             val base = IntArray(2); root.getLocationInWindow(base)
@@ -243,25 +255,26 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     dp(18).toFloat(), dp(18).toFloat(), android.graphics.Shader.TileMode.CLAMP))
             }
             cover.addView(soft, FrameLayout.LayoutParams(MATCH, MATCH))
-            // photo and video frame the preview differently: glide the held picture to the new shape before revealing it
-            morph = { done ->
-                val to = previewRect()
-                if (maxOf(Math.abs(to.left - oldRect.left), Math.abs(to.top - oldRect.top),
-                        Math.abs(to.right - oldRect.right), Math.abs(to.bottom - oldRect.bottom)) < dp(4)) done.run()
+            // photo and video frame the preview differently: glide the held picture to the new shape
+            var shown = oldRect
+            glide = { to, ms, done ->
+                if (!differs(shown, to)) done.run()
                 else {
+                    val start = shown
+                    shown = to
                     val from = android.graphics.Matrix(image.imageMatrix)
                     val fromSoft = android.graphics.Matrix(soft.imageMatrix)
                     android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-                        duration = 220
+                        duration = ms
                         interpolator = android.view.animation.PathInterpolator(0.4f, 0f, 0.2f, 1f)
                         addUpdateListener {
                             val t = it.animatedValue as Float
                             fun mix(a: Float, b: Float) = a + (b - a) * t
-                            val r = android.graphics.RectF(mix(oldRect.left, to.left), mix(oldRect.top, to.top),
-                                mix(oldRect.right, to.right), mix(oldRect.bottom, to.bottom))
-                            val k = maxOf(r.width() / oldRect.width(), r.height() / oldRect.height())
+                            val r = android.graphics.RectF(mix(start.left, to.left), mix(start.top, to.top),
+                                mix(start.right, to.right), mix(start.bottom, to.bottom))
+                            val k = maxOf(r.width() / start.width(), r.height() / start.height())
                             val move = android.graphics.Matrix().apply {
-                                setTranslate(-oldRect.centerX(), -oldRect.centerY()); postScale(k, k); postTranslate(r.centerX(), r.centerY())
+                                setTranslate(-start.centerX(), -start.centerY()); postScale(k, k); postTranslate(r.centerX(), r.centerY())
                             }
                             val box = android.graphics.Rect(); r.roundOut(box)
                             image.imageMatrix = android.graphics.Matrix(from).apply { postConcat(move) }
@@ -311,7 +324,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
                         val took = SystemClock.elapsedRealtime() - tapped
                         android.util.Log.i("IrisCam", "SWITCH $label: $took ms")
                         lastSwitchMs = took // shown in the load readout
-                        morph(Runnable {
+                        val now = previewRect()
+                        remember(now)
+                        glide(now, 200L, Runnable {
                             cover.animate().alpha(0f).setDuration(SWITCH_OUT_MS).setInterpolator(android.view.animation.AccelerateDecelerateInterpolator())
                                 .withEndAction { clear() }.start()
                         })
@@ -321,9 +336,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
             ui.postDelayed(wait, 16)
             Unit
         }
-        zoomer?.start()
+        if (shot != null && expected != null && differs(oldRect, expected)) {
+            lead = 240L
+            glide(expected, lead, Runnable {})
+        } else zoomer?.start()
         // Restarting the camera can block the UI thread, so let the animation finish first.
-        ui.postDelayed(begin, SWITCH_IN_MS + 16)
+        ui.postDelayed(begin, lead + 16)
     }
 
     /** Writes the state to logcat whenever the preview falls under 10 fps, to find the cause of stalls. */
@@ -4680,7 +4698,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
         },
         "HDR frames: ${cfg.hdrFrames}" to {
-            choose("HDR frames (Mertens)", listOf("2 frames (auto: 0 EV plus -0.8 bright / +0.8 dark)", "3 frames (-0.8, 0, +0.6 EV)")) {
+            choose("HDR frames (Mertens)", listOf("2 frames (-0.8, 0 EV)", "3 frames (-0.8, 0, +0.6 EV)")) {
                 cfg.hdrFrames = it + 2
                 cfgDirty = true
                 store.save("last", cfg)
@@ -5378,7 +5396,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 setPadding(dp(16), dp(12), dp(16), dp(12))
                 addView(Ui.text(this@MainActivity, name, 15f, Ui.TEXT, bold = true))
                 addView(Ui.text(this@MainActivity, about[i], 12f, Ui.MUTED).apply { setPadding(0, dp(2), 0, 0) })
-                setOnClickListener { cfg.enhanceMode = i; paint() }
+                setOnClickListener {
+                    cfg.enhanceMode = i
+                    val video = when (i) { Enhance.OFF -> 0; Enhance.RICH -> 2; else -> 1 }
+                    val changed = video != cfg.videoEnhance
+                    cfg.videoEnhance = video
+                    paint()
+                    if (changed && cfg.mode == 0 && idle()) streamChanged()
+                }
             }
             Ui.pressFx(card)
             cards.add(card)
@@ -5405,7 +5430,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         fill()
         box.addView(controls)
-        box.addView(settingNote("Applies to saved photos, not the preview or video."))
+        box.addView(settingNote("Applies to saved photos, and to video (preview and recording) when no look or LOG is on. AI Enhance uses Auto Enhance for video."))
         paint()
         showSettingDialog("Colour enhance", box)
     }

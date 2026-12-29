@@ -176,7 +176,7 @@ class CameraController(
     private class ScenePlan(val expNs: Long, val iso: Int, val frames: Int)
 
     companion object {
-        /** 3-frame bracket EVs. The 2-frame bracket is chosen per shot (see hdrEvs). The 0 EV frame is the reference. */
+        /** 3-frame bracket EVs. The 2-frame bracket is fixed (see hdrEvs). The 0 EV frame is the reference. */
         private val HDR_EV3 = doubleArrayOf(-0.8, 0.0, 0.6)
         /** Largest gain-map boost: at least one stop, more if the bracket reaches further. */
         private fun hdrGainRange(ev: DoubleArray): Float = maxOf(2.0, Math.pow(2.0, ev.maxOrNull() ?: 0.0)).toFloat()
@@ -1719,7 +1719,7 @@ class CameraController(
         private set
 
     /** Video only (portrait video included), and only when no look, LOG or sensor output owns the colour. */
-    fun videoEnhanceOn(): Boolean = cfg.mode == 0 && cfg.videoEnhance > 0 && !cfg.sensorOutput &&
+    fun videoEnhanceOn(): Boolean = cfg.mode == 0 && cfg.videoEnhance > 0 && !cfg.sensorOutput && !cfg.videoTenBit &&
         !highSpeed && ((cfg.filterId <= 0 && cfg.logId <= 0) || (portraitVideoActive() && !portraitLooksAllowed()))
 
     /** Called from the UI ticker: analyses about once every 0.7 s and eases towards the new colour. */
@@ -3213,43 +3213,8 @@ class CameraController(
     private class HdrPlan(val exp: LongArray, val iso: IntArray, val ev: DoubleArray)
 
 
-    /**
-     * Two frames: a bright scene adds a -0.8 EV frame to hold the highlights, a dark one adds +0.8 EV to open the shadows.
-     * Judged from a tiny copy of the preview (blown areas, average brightness) and the light level the exposure implies.
-     */
-    private fun hdrEvs(expNs: Long, iso: Int): DoubleArray {
-        if (cfg.hdrFrames.coerceIn(2, 3) == 3) return HDR_EV3
-        var clipped = 0f
-        var luma = -1f
-        runCatching {
-            val small = tv.getBitmap(32, 32)
-            if (small != null) {
-                val px = IntArray(32 * 32)
-                small.getPixels(px, 0, 32, 0, 0, 32, 32)
-                small.recycle()
-                var sum = 0
-                var hot = 0
-                for (p in px) {
-                    val r = (p shr 16) and 0xFF
-                    val g = (p shr 8) and 0xFF
-                    val b = p and 0xFF
-                    if (maxOf(r, g, b) >= 250) hot++
-                    sum += (r * 54 + g * 183 + b * 19) shr 8
-                }
-                clipped = hot / px.size.toFloat()
-                luma = sum / (px.size * 255f)
-            }
-        }
-        val f = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.firstOrNull() ?: 1.8f
-        val ev100 = Math.log(f * f / (expNs / 1e9)) / Math.log(2.0) - Math.log(iso / 100.0) / Math.log(2.0)
-        val bright = when {
-            clipped > 0.03f -> true          // skies, lamps, windows already blowing out
-            ev100 >= 10.0 -> true            // daylight
-            ev100 < 7.0 -> false             // dim rooms and night
-            else -> luma > 0.48f
-        }
-        return if (bright) doubleArrayOf(-0.8, 0.0) else doubleArrayOf(0.0, 0.8)
-    }
+    /** Two frames are always -0.8 EV and 0 EV. */
+    private fun hdrEvs(): DoubleArray = if (cfg.hdrFrames.coerceIn(2, 3) == 3) HDR_EV3 else doubleArrayOf(-0.8, 0.0)
 
     private fun hdrPlan(allowHighIso: Boolean): HdrPlan? {
         val er = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return null
@@ -3269,7 +3234,7 @@ class CameraController(
 
         // Three-frame bracket: -1 EV, 0 EV and +1 EV (close enough together to blend without halos or patchy highlights).
         // Keep the dark frame's shutter short; ISO carries the bracket where possible.
-        val ev = hdrEvs(e0, s0)
+        val ev = hdrEvs()
         val nFrames = ev.size
         val steps = ev.map { Math.pow(2.0, it) }
         val targets = steps.map { e0.toDouble() * s0 * it }
