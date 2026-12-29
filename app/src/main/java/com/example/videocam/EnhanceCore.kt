@@ -1,0 +1,157 @@
+package com.example.videocam
+
+import java.io.DataInputStream
+import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.sqrt
+
+/**
+ * Colour enhancement maths, free of Android classes. Both kinds end as a 33^3 LUT (index (b*33+g)*33+r, RGB).
+ *  - auto: levels, white balance, shadow lift and vibrance from simple statistics of a small thumbnail.
+ *  - ai: Image-Adaptive-3DLUT (Zeng et al., Apache 2.0): a small network weighs three learned LUTs for this photo.
+ */
+object EnhanceCore {
+    const val N = 33
+    const val AI_SIDE = 256
+
+    private fun luma(r: Float, g: Float, b: Float) = 0.2126f * r + 0.7152f * g + 0.0722f * b
+
+    /** [px] = ARGB pixels of a thumbnail. */
+    fun autoLut(px: IntArray): FloatArray {
+        val hist = IntArray(256)
+        var sumY = 0.0; var sumSat = 0.0
+        var wr = 0.0; var wg = 0.0; var wb = 0.0; var wn = 0
+        for (p in px) {
+            val r = ((p shr 16) and 255) / 255f
+            val g = ((p shr 8) and 255) / 255f
+            val b = (p and 255) / 255f
+            val y = luma(r, g, b)
+            hist[(y * 255f).toInt().coerceIn(0, 255)]++
+            sumY += y
+            val hi = maxOf(r, g, b)
+            sumSat += if (hi > 0f) (hi - minOf(r, g, b)) / hi else 0f
+            if (y > 0.05f && hi < 0.97f) { wr += r; wg += g; wb += b; wn++ }
+        }
+        fun percentile(q: Double): Float {
+            var seen = 0
+            for (i in 0..255) { seen += hist[i]; if (seen >= px.size * q) return i / 255f }
+            return 1f
+        }
+        // the limits keep night scenes and flat subjects from being stretched hard
+        val black = percentile(0.01).coerceAtMost(0.12f) * 0.8f
+        val white = 1f - (1f - percentile(0.99).coerceAtLeast(0.80f)) * 0.8f
+        val meanY = (sumY / px.size).toFloat()
+        val lift = ((0.45f - meanY) * 1.5f).coerceIn(0f, 0.5f)
+        val vib = (0.35f - (sumSat / px.size).toFloat()).coerceIn(0f, 0.3f)
+        var gr = 1f; var gg = 1f; var gb = 1f
+        if (wn > px.size / 10) {
+            val grey = (wr + wg + wb) / 3.0
+            fun gain(v: Double) = if (v > 0.0) (1.0 + (grey / v - 1.0) * 0.6).toFloat().coerceIn(0.9f, 1.1f) else 1f
+            gr = gain(wr); gg = gain(wg); gb = gain(wb)
+        }
+        val out = FloatArray(N * N * N * 3)
+        var i = 0
+        for (bi in 0 until N) for (gi in 0 until N) for (ri in 0 until N) {
+            fun level(v: Int, gain: Float) = ((v / (N - 1f) * gain - black) / (white - black)).coerceIn(0f, 1f)
+            var r = level(ri, gr); var g = level(gi, gg); var b = level(bi, gb)
+            val y = luma(r, g, b)
+            if (y > 0f) {
+                val k = (y + lift * y * (1f - y) * (1f - y)) / y
+                r *= k; g *= k; b *= k
+            }
+            val hi = maxOf(r, g, b)
+            val sat = if (hi > 0f) (hi - minOf(r, g, b)) / hi else 0f
+            val skin = r > g && g > b && sat in 0.15f..0.65f
+            val boost = 1f + vib * (1f - sat) * (if (skin) 0.3f else 1f)
+            val y2 = luma(r, g, b)
+            out[i++] = (y2 + (r - y2) * boost).coerceIn(0f, 1f)
+            out[i++] = (y2 + (g - y2) * boost).coerceIn(0f, 1f)
+            out[i++] = (y2 + (b - y2) * boost).coerceIn(0f, 1f)
+        }
+        return out
+    }
+
+    private class Conv(val w: FloatArray, val bias: FloatArray, val inC: Int, val outC: Int, val k: Int) {
+        var scale: FloatArray? = null
+        var shift: FloatArray? = null
+    }
+
+    class Model(stream: InputStream) {
+        private val data = DataInputStream(stream)
+        private fun floats(n: Int): FloatArray {
+            val bytes = ByteArray(n * 4).also { data.readFully(it) }
+            return FloatArray(n).also { ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(it) }
+        }
+        private fun conv(i: Int, o: Int, k: Int, norm: Boolean): Conv {
+            val c = Conv(floats(o * i * k * k), floats(o), i, o, k)
+            if (norm) { c.scale = floats(o); c.shift = floats(o) }
+            return c
+        }
+        private val layers = listOf(conv(3, 16, 3, true), conv(16, 32, 3, true), conv(32, 64, 3, true),
+            conv(64, 128, 3, true), conv(128, 128, 3, false))
+        private val head = conv(128, 3, 8, false)
+        private val luts = Array(3) { floats(3 * N * N * N) }
+
+        /** The three LUT weights for a [AI_SIDE] x [AI_SIDE] ARGB picture. */
+        fun weights(px: IntArray): FloatArray {
+            require(px.size == AI_SIDE * AI_SIDE)
+            var side = AI_SIDE
+            var x = FloatArray(3 * side * side)
+            for (i in px.indices) {
+                x[i] = ((px[i] shr 16) and 255) / 255f
+                x[side * side + i] = ((px[i] shr 8) and 255) / 255f
+                x[2 * side * side + i] = (px[i] and 255) / 255f
+            }
+            for (c in layers) {
+                val os = side / 2
+                val out = FloatArray(c.outC * os * os)
+                for (o in 0 until c.outC) {
+                    val base = o * os * os
+                    for (i in 0 until os * os) out[base + i] = c.bias[o]
+                    for (ic in 0 until c.inC) for (ky in 0..2) for (kx in 0..2) {
+                        val w = c.w[((o * c.inC + ic) * 3 + ky) * 3 + kx]
+                        val src = ic * side * side
+                        for (y in 0 until os) {
+                            val sy = y * 2 + ky - 1
+                            if (sy < 0 || sy >= side) continue
+                            val row = src + sy * side
+                            for (xx in (if (kx == 0) 1 else 0) until os) out[base + y * os + xx] += w * x[row + xx * 2 + kx - 1]
+                        }
+                    }
+                    for (i in 0 until os * os) if (out[base + i] < 0f) out[base + i] *= 0.2f // leaky ReLU
+                    val s = c.scale
+                    if (s != null) { // instance norm
+                        var mean = 0.0
+                        for (i in 0 until os * os) mean += out[base + i]
+                        mean /= os * os
+                        var variance = 0.0
+                        for (i in 0 until os * os) { val d = out[base + i] - mean; variance += d * d }
+                        val inv = (1.0 / sqrt(variance / (os * os) + 1e-5)).toFloat()
+                        val m = mean.toFloat()
+                        for (i in 0 until os * os) out[base + i] = (out[base + i] - m) * inv * s[o] + c.shift!![o]
+                    }
+                }
+                x = out
+                side = os
+            }
+            return FloatArray(3) { o ->
+                var v = head.bias[o]
+                val n = head.inC * side * side
+                for (i in 0 until n) v += head.w[o * n + i] * x[i]
+                v
+            }
+        }
+
+        /** The photo's LUT: the weighted sum of the three, re-ordered from [channel][b][g][r] to interleaved RGB. */
+        fun lut(px: IntArray): FloatArray {
+            val w = weights(px)
+            val n3 = N * N * N
+            val out = FloatArray(n3 * 3)
+            for (c in 0..2) for (i in 0 until n3) {
+                out[i * 3 + c] = (w[0] * luts[0][c * n3 + i] + w[1] * luts[1][c * n3 + i] + w[2] * luts[2][c * n3 + i]).coerceIn(0f, 1f)
+            }
+            return out
+        }
+    }
+}

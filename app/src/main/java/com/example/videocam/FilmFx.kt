@@ -23,6 +23,10 @@ object FilmFx {
     @Volatile
     var intensity: () -> Float = { 1f }
 
+    /** The user's vignette slider 0..1 for the selected film look; 0 for every other look. */
+    @Volatile
+    var vignette: () -> Float = { 0f }
+
     fun grain(id: Int): Float = userScale * intensity() * when (id) {
         CineLut.FILM_ROSE -> 0.070f
         CineLut.FILM_TEAL -> 0.085f
@@ -39,7 +43,9 @@ object FilmFx {
     const val GLSL =
         "float fh11(float p){p=fract(p*0.1031);p*=p+33.33;p*=p+p;return fract(p);}" +
         "float fh21(vec2 p){vec3 q=fract(vec3(p.xyx)*0.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}" +
+        "uniform float uVig;" +
         "vec3 filmFx(vec3 c,vec2 fc,vec2 uv){" +
+        "c*=1.0-0.75*uVig*smoothstep(0.06,0.5,dot(uv-0.5,uv-0.5));" +
         "float gr=uFilm.x;if(gr<=0.0&&uFilm.z<=0.0)return c;" +
         "float az=uFilm.z;" +
         "float seed=floor(uFilm.y*24.0);float cs=max(uFilm.w,1.0);" +
@@ -81,6 +87,7 @@ object FilmFx {
         val cy = h / 2f
         val inv = 1f / (cx * cx + cy * cy)
         val band = 16
+        val userVig = vignette()
         Perf.parallelFor((h + band - 1) / band) { bi ->
             val y0 = bi * band
             val rows = min(band, h - y0)
@@ -102,7 +109,9 @@ object FilmFx {
                 val n = hash(gx, gy, seed) - 0.5f
                 val n2 = ((n * 7.13f + 0.37f) % 1f) - 0.5f
                 val wgt = gr * (0.35f + 2.6f * l * (1f - l)) * 2f
-                val vig = 1f - 0.09f * min(1f, gr * 14f) * ((x - cx) * (x - cx) + dy * dy) * inv
+                val r2 = ((x - cx) * (x - cx) + dy * dy) * inv
+                val t = ((0.5f * r2 - 0.06f) / 0.44f).coerceIn(0f, 1f)
+                val vig = (1f - 0.09f * min(1f, gr * 14f) * r2) * (1f - 0.75f * userVig * t * t * (3f - 2f * t))
                 r = (r + (n + n2 * 0.5f) * wgt) * vig
                 g = (g + n * wgt) * vig
                 b = (b + (n - n2 * 0.5f) * wgt) * vig

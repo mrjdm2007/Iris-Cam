@@ -557,6 +557,7 @@ class PreviewRenderer(
                 GLES20.glUniform4f(uOffset, 0f, 0f, 0f, 0f)
             }
             GLES20.glUniform1f(uRedChroma, if (clean) 1f else grade.redChroma)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uVig"), if (clean || grade.lut == null) 0f else FilmFx.vignette())
             GLES20.glUniform4f(uFilm, if (clean) 0f else grade.filmGrain, (System.nanoTime() / 1_000_000L % 3_600_000L) / 1000f,
                 if (clean) 0f else grade.filmArt, maxOf(1f, 1.7f * outH / 1080f))
             GLES20.glUniform1f(uRollLoc, if (clean || grade.lut?.pure == true) 0f else ToneFx.roll().toFloat())

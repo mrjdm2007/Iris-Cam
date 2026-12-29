@@ -128,8 +128,8 @@ class ChatSheet(private val a: Activity, private val me: String, private val sen
                     cornerRadii = if (mine) floatArrayOf(r, r, r, r, t, t, r, r) else floatArrayOf(r, r, r, r, r, r, t, t)
                 }
             }
-            if (!mine) bubble.addView(Ui.text(a, line.from, 12f, tint, bold = true).apply { setPadding(0, 0, 0, dp(3)) })
-            bubble.addView(Ui.text(a, line.text, 15f, Ui.TEXT, lineSpacing = 1.15f).apply { maxWidth = dp(250) })
+            if (!mine) bubble.addView(Ui.text(a, line.from, 12f, tint, bold = true).apply { setPadding(0, 0, 0, dp(3)) }, LinearLayout.LayoutParams(-2, -2))
+            bubble.addView(Ui.text(a, line.text, 15f, Ui.TEXT, lineSpacing = 1.15f).apply { maxWidth = dp(250) }, LinearLayout.LayoutParams(-2, -2))
             bubble.addView(Ui.text(a, line.at, 10f, if (mine) 0xFFD9CCF5.toInt() else Ui.MUTED).apply { setPadding(0, dp(3), 0, 0) }, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.END })
             list.addView(bubble, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8); gravity = if (mine) Gravity.END else Gravity.START })
             bubble.alpha = 0f

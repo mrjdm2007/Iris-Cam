@@ -621,6 +621,7 @@ class CropRenderer(
             GLES20.glUniform1f(uRedChroma, redChroma)
             // downscale ratio (camera size -> recorded size): 4 or 9 taps instead of one bilinear tap, no aliasing / moire
             GLES20.glUniform1f(uDsLoc, ((if (portraitOutput) srcH else srcW).toFloat() / outW.coerceAtLeast(1)).coerceIn(1f, 4f))
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uVig"), FilmFx.vignette())
             GLES20.glUniform4f(uFilm, filmGrain, (System.nanoTime() / 1_000_000L % 3_600_000L) / 1000f, filmArt, maxOf(1f, 1.7f * outH / 1080f))
             setToneUniforms(true)
             val pStrength = (portraitStrength * maskFade()).coerceIn(0f, 1f)

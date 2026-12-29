@@ -141,6 +141,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private lateinit var audioAlert: TextView
     private lateinit var tHdr: TextView
     private lateinit var tPreview: TextView
+    private lateinit var tRaw: TextView
     private lateinit var lockChip: TextView
     private lateinit var statsView: TextView
     private val statsTick = object : Runnable {
@@ -181,7 +182,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (swap != null) return // one switch at a time: fast repeated taps can't stack camera restarts
         val w = tv.width
         val h = tv.height
-        val shot = if (tv.isAvailable && w > 48 && h > 48) runCatching { tv.getBitmap(w / 24, h / 24) }.getOrNull() else null
+        val shot = if (tv.isAvailable && w > 48 && h > 48) runCatching { tv.getBitmap(w / 4, h / 4) }.getOrNull() else null
         // Full-screen tap blocker; the frozen frame inside it is clipped to the preview and zooms like a stock camera.
         val cover = FrameLayout(this).apply { isClickable = true }
         var zoomer: android.animation.ValueAnimator? = null
@@ -203,12 +204,25 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 clipBounds = android.graphics.Rect(left, top, left + w, top + h)
             }
             cover.addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
+            // the sharp frame melts into a soft one instead of jumping straight to a blur
+            val soft = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.MATRIX
+                val small = android.graphics.Bitmap.createScaledBitmap(shot, maxOf(2, shot.width / 6), maxOf(2, shot.height / 6), true)
+                setImageBitmap(small)
+                imageMatrix = android.graphics.Matrix(still).apply { preScale(shot.width.toFloat() / small.width, shot.height.toFloat() / small.height) }
+                clipBounds = android.graphics.Rect(left, top, left + w, top + h)
+                alpha = 0f
+            }
+            val softBase = android.graphics.Matrix(soft.imageMatrix)
+            cover.addView(soft, FrameLayout.LayoutParams(MATCH, MATCH))
+            soft.animate().alpha(1f).setDuration(100).start()
             zoomer = android.animation.ValueAnimator.ofFloat(1f, zoomTo).apply {
-                duration = 200
-                interpolator = android.view.animation.DecelerateInterpolator()
+                duration = 190
+                interpolator = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
                 addUpdateListener {
                     val k = it.animatedValue as Float
                     image.imageMatrix = android.graphics.Matrix(still).apply { postScale(k, k, left + w / 2f, top + h / 2f) }
+                    soft.imageMatrix = android.graphics.Matrix(softBase).apply { postScale(k, k, left + w / 2f, top + h / 2f) }
                 }
             }
         } else cover.setBackgroundColor(Color.BLACK)
@@ -234,7 +248,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                         val took = SystemClock.elapsedRealtime() - tapped
                         android.util.Log.i("IrisCam", "SWITCH $label: $took ms")
                         lastSwitchMs = took // shown in the load readout
-                        cover.animate().alpha(0f).setDuration(140).setInterpolator(android.view.animation.DecelerateInterpolator()).withEndAction {
+                        cover.animate().alpha(0f).setDuration(130).setInterpolator(android.view.animation.AccelerateDecelerateInterpolator()).withEndAction {
                             root.removeView(cover)
                             if (swap === cover) swap = null
                         }.start()
@@ -245,7 +259,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             Unit
         }
         zoomer?.start()
-        ui.postDelayed(begin, 60L) // the zoom carries on while the camera closes and reopens
+        ui.postDelayed(begin, 80L) // the zoom carries on while the camera closes and reopens
     }
 
     /** Writes the state to logcat whenever the preview falls under 10 fps, to find the cause of stalls. */
@@ -476,6 +490,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         ToneFx.skin = { cfg.skinLock }
         ToneFx.purk = { cfg.purkinje }
         ToneFx.hlc = 0f // video highlight reduction removed
+        FilmFx.vignette = { if (FilmFx.isFilm(cfg.filterId)) cfg.vignettePct.coerceIn(0, 100) / 100f else 0f }
         FilmFx.intensity = { (if (cfg.mode == 1) cfg.photoFilterIntensity else cfg.filterIntensity).coerceIn(0, 100) / 100f }
         super.onCreate(savedInstanceState)
         AiModels.ctx = applicationContext
@@ -524,11 +539,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
             cfg.filterId = 0
             cfgDirty = true
             store.save("last", cfg)
-        }
-        // Retire the old photo upscaling setting; saved photos keep their captured pixel dimensions.
-        if (cfg.upscale) {
-            cfg.upscale = false
-            cfgDirty = true
         }
         val orientationPrefs = getSharedPreferences("videocam", MODE_PRIVATE)
         lastLandscapeRatio = if (cfg.portrait) {
@@ -760,12 +770,32 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
-            if (event.repeatCount == 0) toggleRec()
-            return true
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        if (code != KeyEvent.KEYCODE_VOLUME_DOWN && code != KeyEvent.KEYCODE_VOLUME_UP) return super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) volumeShutter()
+        return true // swallow both halves so the system volume never moves
+    }
+
+    private var queuedShots = 0
+    private var queuedUntil = 0L
+    private val pendingShot: Runnable = object : Runnable {
+        override fun run() {
+            if (!activityResumed || cfg.mode != 1 || SystemClock.elapsedRealtime() > queuedUntil) { queuedShots = 0; return }
+            if (!cam.busy) { queuedShots--; toggleRec() }
+            if (queuedShots > 0) ui.postDelayed(this, 40L)
         }
-        return super.onKeyDown(keyCode, event)
+    }
+
+    /** Every press takes a photo: ones arriving while the sensor is still exposing are counted and fired in turn. */
+    private fun volumeShutter() {
+        // a running long exposure keeps the old behaviour: a press cancels it
+        if (cfg.mode == 1 && cfg.timer == 0 && longLeft < 0 && (cam.busy || queuedShots > 0)) {
+            queuedShots = minOf(queuedShots + 1, 10)
+            queuedUntil = SystemClock.elapsedRealtime() + 15_000L
+            ui.removeCallbacks(pendingShot)
+            ui.postDelayed(pendingShot, 40L)
+        } else toggleRec()
     }
 
     private fun hasPerms() =
@@ -1296,6 +1326,25 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 text = "Lowers the artificial grain of the four Vintage Film looks. Photos, preview and video all follow it."
                 setTextColor(Ui.BODY); textSize = 11.5f; setPadding(0, dp(2), 0, dp(6))
             })
+        }
+        if (FilmFx.isFilm(cfg.filterId)) {
+            val vigLabel = TextView(this).apply {
+                text = "VIGNETTE · ${cfg.vignettePct}%"
+                setTextColor(0xFFF3F0E8.toInt()); textSize = 12f; setPadding(0, dp(10), 0, 0)
+            }
+            box.addView(vigLabel, LinearLayout.LayoutParams(MATCH, WRAP))
+            box.addView(SeekBar(this).apply {
+                max = 100
+                progress = cfg.vignettePct
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                        vigLabel.text = "VIGNETTE · $value%"
+                        if (fromUser) { cfg.vignettePct = value; cfgDirty = true; applyBwLook() }
+                    }
+                    override fun onStartTrackingTouch(bar: SeekBar?) {}
+                    override fun onStopTrackingTouch(bar: SeekBar?) { store.save("last", cfg) }
+                })
+            }, LinearLayout.LayoutParams(MATCH, WRAP))
         }
         addRgbChannel("RED", cfg.rgbRed) { cfg.rgbRed = it }
         addRgbChannel("GREEN", cfg.rgbGreen) { cfg.rgbGreen = it }
@@ -2024,6 +2073,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         logChip = chip("LOG", { pickColour() }) { toggleLog() }
         drag("toolLog", logChip, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(82), dp(20), 0, 0)
         tPreview = chip("PREVIEW") { toggleExactPreview() }
+        tRaw = chip("JPEG") { toggleRaw() }
         tPortrait = chip("PORTRAIT", { showPortraitBlurDialog() }) { togglePortraitButton() }
         tTorch = chip("") { if (cfg.mode == 1) cycleFlash() else cam.toggleTorch() }
         // Focus peaking and false colour moved into the GRID menu; the chips stay (unattached) so state code is unchanged.
@@ -2071,6 +2121,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
             item.setPadding(dp(4), dp(6), dp(4), dp(6))
             drag(listOf("toolHdr", "toolPreview")[index], item, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(82), dp(20 + (index + 1) * 58), 0, 0)
         }
+
+        tRaw.maxLines = 1
+        tRaw.textSize = 11f
+        tRaw.setPadding(dp(4), dp(6), dp(4), dp(6))
+        drag("toolRaw", tRaw, dp(70), WRAP, Gravity.START or Gravity.CENTER_VERTICAL, dp(82), dp(20 + 3 * 58), 0, 0)
 
         // ----- focus slider + focus tools (right) -----
         slider = VerticalSlider(this)
@@ -2705,7 +2760,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         tMore.background = chipBg(toolsOpen)
         tMore.contentDescription = if (toolsOpen) "Close settings tools" else "Open settings tools"
     }
-    private val toolOrder = listOf("toolMore", "toolLog", "toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer", "toolHdr", "toolPreview")
+    private val toolOrder = listOf("toolMore", "toolLog", "toolLut", "toolPortrait", "tool2x", "toolTorch", "toolTimer", "toolHdr", "toolPreview", "toolRaw")
     private var chromeBottomPx = 0
     private var statusBlockPx = 0
     private var defaultPlan: Map<String, IntArray>? = null
@@ -3278,7 +3333,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     // ---------- TOOLS > App UI: choose which main-screen buttons are shown ----------
 
     private val uiItems = listOf(
-        "toolLog" to "LOG", "toolLut" to "LUT", "toolFast" to "Fast moving objects", "toolHdr" to "HDR", "toolPreview" to "Preview (video)",
+        "toolLog" to "LOG", "toolLut" to "LUT", "toolFast" to "Fast moving objects", "toolHdr" to "HDR", "toolPreview" to "Preview (video)", "toolRaw" to "JPEG / RAW",
         "toolPortrait" to "Portrait", "tool2x" to "1.4x", "toolTorch" to "Flash", "toolTimer" to "Timer",
         "histogram" to "Histogram", "readouts" to "Readouts (AUTO / ISO / shutter)", "zoomPanel" to "Zoom slider",
         "exposurePanel" to "Exposure wheel", "focusTools" to "AF button", "focusSlider" to "Focus slider",
@@ -4276,7 +4331,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             cam.displayP3 -> "JPEG P3"
             else -> fileTypeName()
         }
-        val up = if (cfg.upscale) "\u2192 12.6MP" else ""
+        val up = if (cfg.upscale) "\u2192 ${cfg.upscaleMp}MP" else ""
         return "$mp$up \u00B7 $m \u00B7 Q${cfg.photoQuality} \u25BE"
     }
 
@@ -4554,7 +4609,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
         },
         "HDR frames: ${cfg.hdrFrames}" to {
-            choose("HDR frames (Mertens)", listOf("2 frames (-0.8, 0 EV)", "3 frames (-0.8, 0, +0.6 EV)")) {
+            choose("HDR frames (Mertens)", listOf("2 frames (auto: 0 EV plus -0.8 bright / +0.8 dark)", "3 frames (-0.8, 0, +0.6 EV)")) {
                 cfg.hdrFrames = it + 2
                 cfgDirty = true
                 store.save("last", cfg)
@@ -4571,6 +4626,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             choose("Purkinje shift (low-light colour)", ToneFx.PURK_NAMES) { cfg.purkinje = it; cfgDirty = true; store.save("last", cfg); streamChanged() }
         },
         "Performance: ${if (Perf.cores == 0) "Auto" else "${Perf.cores} of ${Perf.total()} cores"}…" to { showPerformanceDialog() },
+        "Colour enhance: ${Enhance.NAMES[cfg.enhanceMode.coerceIn(0, 2)]}…" to { showEnhanceDialog() },
+        "Upscale photos: ${if (cfg.upscale) "${cfg.upscaleMp} MP" else "Off"}…" to { showUpscaleDialog() },
         "Location tag: ${if (locationOn()) "On" else "Off"}" to { toggleLocation() },
         "Auto LUT strength: ${if (cfg.autoLut) "On" else "Off"}" to {
             cfg.autoLut = !cfg.autoLut
@@ -4720,6 +4777,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         setActive(tHdr, cfg.photoFormat == 2 && cam.effMode() == 2)
         tHdr.alpha = if (cfg.photoFormat == 2 && cam.effMode() != 2) 0.55f else 1f
         setActive(tPreview, cfg.exactPreview)
+        ((tRaw.parent as? View) ?: tRaw).visibility = if (photo) View.VISIBLE else View.GONE
+        tRaw.text = if (cfg.photoFormat == 1) "RAW" else "JPEG"
+        setActive(tRaw, cfg.photoFormat == 1)
         ((tPreview.parent as? View) ?: tPreview).visibility = if (photo) View.GONE else View.VISIBLE // no PREVIEW button in photo mode
         if (photo && cfg.exactPreview) { cfg.exactPreview = false; cam.grade.exact = false; cam.grade.pStrength = 0f }
         tTorch.textSize = if (photo) 11f else 18f
@@ -5166,6 +5226,81 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (cfg.photoFormat != 2) return
         cfg.photoFormat = 0
         getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce3", 0).apply()
+    }
+
+    /** The drawer's JPEG <-> RAW switch: RAW saves the DNG alone. */
+    private fun toggleRaw() {
+        if (!idle()) return
+        if (cfg.photoFormat == 1) cfg.photoFormat = 0
+        else {
+            if (!cam.rawAvail) { toast("This lens has no RAW"); return }
+            dropHdr()
+            cfg.photoFormat = 1
+            cfg.saveDng = false
+            cfg.scene = 0
+        }
+        photoFormatChanged()
+        refreshUi()
+        toast(if (cfg.photoFormat == 1) "RAW (DNG)" else "JPEG")
+    }
+
+    private fun showEnhanceDialog() {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(8), dp(24), dp(4)) }
+        fun note(t: String) = TextView(this).apply { text = t; setTextColor(Ui.BODY); textSize = 12f }
+        val group = android.widget.RadioGroup(this)
+        Enhance.NAMES.forEachIndexed { i, name ->
+            group.addView(android.widget.RadioButton(this).apply { id = 100 + i; text = name; setTextColor(Ui.BODY) })
+        }
+        group.check(100 + cfg.enhanceMode.coerceIn(0, 2))
+        group.setOnCheckedChangeListener { _, id -> cfg.enhanceMode = (id - 100).coerceIn(0, 2) }
+        box.addView(group)
+        val label = note("Strength: ${cfg.enhanceStrength}%")
+        box.addView(label)
+        box.addView(SeekBar(this).apply {
+            max = 90
+            progress = cfg.enhanceStrength - 10
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                    cfg.enhanceStrength = value + 10
+                    label.text = "Strength: ${cfg.enhanceStrength}%"
+                }
+                override fun onStartTrackingTouch(bar: SeekBar?) {}
+                override fun onStopTrackingTouch(bar: SeekBar?) {}
+            })
+        }, LinearLayout.LayoutParams(MATCH, WRAP))
+        box.addView(note("Auto adjusts levels, shadows, white balance and vibrance. AI uses a small on-device model. Both change the saved photo only, not the preview or video."))
+        MaterialAlertDialogBuilder(this).setTitle("Colour enhance").setView(box).setPositiveButton("Done", null)
+            .setOnDismissListener { cfgDirty = true; store.save("last", cfg); refreshUi() }
+            .show().also { Ui.sheet(it) }
+    }
+
+    /** Slider: Off, then 16 to 36 MP in steps of 4. */
+    private fun showUpscaleDialog() {
+        fun name(step: Int) = if (step == 0) "Off" else "${12 + step * 4} MP"
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(12), dp(24), dp(4)) }
+        val start = if (cfg.upscale) ((cfg.upscaleMp - 12) / 4).coerceIn(1, 6) else 0
+        val label = TextView(this).apply { text = name(start); setTextColor(Ui.BODY); textSize = 16f }
+        box.addView(label)
+        box.addView(SeekBar(this).apply {
+            max = 6
+            progress = start
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                    label.text = name(value)
+                    cfg.upscale = value > 0
+                    if (value > 0) cfg.upscaleMp = 12 + value * 4
+                }
+                override fun onStartTrackingTouch(bar: SeekBar?) {}
+                override fun onStopTrackingTouch(bar: SeekBar?) {}
+            })
+        }, LinearLayout.LayoutParams(MATCH, WRAP))
+        box.addView(TextView(this).apply {
+            text = "Higher values make bigger files and save more slowly. It enlarges and sharpens; it cannot add real detail."
+            setTextColor(Ui.BODY); textSize = 12f
+        })
+        MaterialAlertDialogBuilder(this).setTitle("Upscale photos").setView(box).setPositiveButton("Done", null)
+            .setOnDismissListener { cfgDirty = true; store.save("last", cfg); refreshUi() }
+            .show().also { Ui.sheet(it) }
     }
 
     private fun pickFileType() {

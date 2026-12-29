@@ -156,6 +156,9 @@ class CameraController(
         var detectedFaceCount: Int = 0
         /** Relative exposure (shutter x ISO, 0 EV frame = 1) of each HDR bracket frame; feeds the Ultra HDR gain map. */
         var hdrExposure: FloatArray? = null
+        var upscaleMp = 24
+        var enhanceMode = 0
+        var enhanceStrength = 70
         /** Index of the 0 EV (reference) frame in [jpegs]. */
         var hdrRef: Int = 1
         var id: Int = 0 // processing-queue number
@@ -172,15 +175,10 @@ class CameraController(
     private class ScenePlan(val expNs: Long, val iso: Int, val frames: Int)
 
     companion object {
-        /** Bracket EVs per frame count; the 0 EV frame is the reference. */
-        private val HDR_EV = mapOf(
-            2 to doubleArrayOf(-0.8, 0.0),
-            3 to doubleArrayOf(-0.8, 0.0, 0.6)
-        )
-        private fun hdrSteps(n: Int): DoubleArray = (HDR_EV[n] ?: HDR_EV.getValue(3)).map { Math.pow(2.0, it) }.toDoubleArray()
-        private fun hdrRefIndex(n: Int): Int = (HDR_EV[n] ?: HDR_EV.getValue(3)).indexOfFirst { it == 0.0 }
+        /** 3-frame bracket EVs. The 2-frame bracket is chosen per shot (see hdrEvs). The 0 EV frame is the reference. */
+        private val HDR_EV3 = doubleArrayOf(-0.8, 0.0, 0.6)
         /** Largest gain-map boost: at least one stop, more if the bracket reaches further. */
-        private fun hdrGainRange(n: Int): Float = maxOf(2.0, (hdrSteps(n).maxOrNull() ?: 1.0)).toFloat()
+        private fun hdrGainRange(ev: DoubleArray): Float = maxOf(2.0, Math.pow(2.0, ev.maxOrNull() ?: 0.0)).toFloat()
         const val SPLIT_BYTES = 3_900_000_000L
     }
 
@@ -251,8 +249,8 @@ class CameraController(
      * Pause before the next photo. Eye autofocus alone needs none. With portrait / colour shift on it is 1.25 s,
      * and 0.75 s when a standby cut-out of the live preview was ready for the shot (half of the work was already done).
      */
-    private fun cooldownFor(haveCutout: Boolean): Long =
-        if (cfg.fastMovingObjects || !cutoutEffectsOn()) 0L else if (haveCutout) 750L else 1_250L
+    /** No forced pause between shots: processing runs in its own queue. */
+    private fun cooldownFor(@Suppress("UNUSED_PARAMETER") haveCutout: Boolean): Long = 0L
 
     val captureCooldownActive: Boolean
         get() = lastCooldownMs > 0L && SystemClock.elapsedRealtime() - lastCaptureStartedAt < lastCooldownMs
@@ -280,6 +278,8 @@ class CameraController(
 
     @Volatile
     var busy = false
+    /** RAW images still being developed: the session (and its reader) must not be rebuilt under them. */
+    private val rawJobs = java.util.concurrent.atomic.AtomicInteger()
         private set
     val jobs: Int get() = jobCount.get()
     /** True while a photo is still being processed (standby cut-outs pause so they don't compete with it). */
@@ -717,7 +717,7 @@ class CameraController(
 
     /** Full restart of a preview that has stopped delivering frames. */
     fun recover() {
-        if (released || !started || recording || busy || stopping || SystemClock.elapsedRealtime() - openingAt < 3000) return
+        if (released || !started || recording || busy || rawJobs.get() > 0 || stopping || SystemClock.elapsedRealtime() - openingAt < 3000) return
         dropPending()
         closeSession()
         releaseRecorder()
@@ -778,7 +778,7 @@ class CameraController(
     @Volatile private var pendingOpen: Runnable? = null
 
     fun reopen() {
-        if (recording || busy || stopping) return
+        if (recording || busy || rawJobs.get() > 0 || stopping) return
         manualFocus = false
         afLocked = false
         afRegion = null
@@ -799,7 +799,7 @@ class CameraController(
     fun reconfigure() {
         // Serialize asynchronous session changes. If Camera2 is still configuring, remember
         // only the latest requested settings and apply them after the current callback settles.
-        if (recording || busy || stopping || released || !started || reconfigurePosted) return
+        if (recording || busy || rawJobs.get() > 0 || stopping || released || !started || reconfigurePosted) return
         reconfigurePosted = true
         handler.post {
             reconfigurePosted = false
@@ -2900,7 +2900,9 @@ class CameraController(
             return
         }
         // Fast moving objects: queued shots are only JPEG data in memory, so more can wait their turn
-        val queueLimit = if (cfg.fastMovingObjects) 8 else 3
+        // RAW frames stay in the camera's 8-image reader until developed, so fewer of them may wait
+        val raw = effMode() == 1
+        val queueLimit = if (raw) 4 else 12
         if (jobCount.get() >= queueLimit) {
             ui.onMessage("$queueLimit photos are still processing: wait a moment")
             return
@@ -3110,8 +3112,46 @@ class CameraController(
     }
 
     /** HDR bracket of 2 or 3 frames (see HDR_EV). */
-    private class HdrPlan(val exp: LongArray, val iso: IntArray)
+    private class HdrPlan(val exp: LongArray, val iso: IntArray, val ev: DoubleArray)
 
+
+    /**
+     * Two frames: a bright scene adds a -0.8 EV frame to hold the highlights, a dark one adds +0.8 EV to open the shadows.
+     * Judged from a tiny copy of the preview (blown areas, average brightness) and the light level the exposure implies.
+     */
+    private fun hdrEvs(expNs: Long, iso: Int): DoubleArray {
+        if (cfg.hdrFrames.coerceIn(2, 3) == 3) return HDR_EV3
+        var clipped = 0f
+        var luma = -1f
+        runCatching {
+            val small = tv.getBitmap(32, 32)
+            if (small != null) {
+                val px = IntArray(32 * 32)
+                small.getPixels(px, 0, 32, 0, 0, 32, 32)
+                small.recycle()
+                var sum = 0
+                var hot = 0
+                for (p in px) {
+                    val r = (p shr 16) and 0xFF
+                    val g = (p shr 8) and 0xFF
+                    val b = p and 0xFF
+                    if (maxOf(r, g, b) >= 250) hot++
+                    sum += (r * 54 + g * 183 + b * 19) shr 8
+                }
+                clipped = hot / px.size.toFloat()
+                luma = sum / (px.size * 255f)
+            }
+        }
+        val f = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.firstOrNull() ?: 1.8f
+        val ev100 = Math.log(f * f / (expNs / 1e9)) / Math.log(2.0) - Math.log(iso / 100.0) / Math.log(2.0)
+        val bright = when {
+            clipped > 0.03f -> true          // skies, lamps, windows already blowing out
+            ev100 >= 10.0 -> true            // daylight
+            ev100 < 7.0 -> false             // dim rooms and night
+            else -> luma > 0.48f
+        }
+        return if (bright) doubleArrayOf(-0.8, 0.0) else doubleArrayOf(0.0, 0.8)
+    }
 
     private fun hdrPlan(allowHighIso: Boolean): HdrPlan? {
         val er = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return null
@@ -3131,8 +3171,9 @@ class CameraController(
 
         // Three-frame bracket: -1 EV, 0 EV and +1 EV (close enough together to blend without halos or patchy highlights).
         // Keep the dark frame's shutter short; ISO carries the bracket where possible.
-        val nFrames = cfg.hdrFrames.coerceIn(2, 3)
-        val steps = hdrSteps(nFrames)
+        val ev = hdrEvs(e0, s0)
+        val nFrames = ev.size
+        val steps = ev.map { Math.pow(2.0, it) }
         val targets = steps.map { e0.toDouble() * s0 * it }
         // Camera ID 0 is the physical Main 1x lens; ID 5 is the all-lenses logical switch.
         val fastMain = cfg.fastMovingObjects
@@ -3157,7 +3198,7 @@ class CameraController(
             exposures[i] = exposure
             sensitivities[i] = iso
         }
-        return HdrPlan(exposures, sensitivities)
+        return HdrPlan(exposures, sensitivities, ev)
     }
 
     private fun setHdrManual(b: CaptureRequest.Builder, e: Long, iso: Int) {
@@ -3339,7 +3380,7 @@ class CameraController(
             val sh = Shot(
                 cfg.cameraId, fmt, chars, needRotation(), cfg.photoQuality, reqs.size,
                 cfg.bw && !cfg.sensorOutput,
-                if (cfg.sensorOutput) 0 else cfg.photoLook, bracket != null, false,
+                if (cfg.sensorOutput) 0 else cfg.photoLook, bracket != null, cfg.upscale && !cfg.sensorOutput,
                 cfg.glow && !cfg.sensorOutput, cfg.blue && !cfg.sensorOutput,
                 if (cfg.sensorOutput) 0 else cfg.lookInFile(cfg.filterId), if (adaptiveLutOn() && cfg.mode == 1) (lutStrengthNow * 100f).roundToInt() else CineLut.strength(cfg.filterId, cfg.photoFilterIntensity),
                 if (cfg.sensorOutput) 0 else (cfg.photoContrastByLens[shotCalibrationLens] ?: cfg.photoContrast).coerceIn(0, 100),
@@ -3348,7 +3389,7 @@ class CameraController(
                 cfg.portraitPhotoModeEnabled, photoPortraitBlurPercent(),
                 cfg.bokehEnhancementEnabled, cfg.bokehStrength, cfg.bokehGlow, cfg.bokehShape,
                 hasValidAutoPortraitConfirmation(),
-                if (bracket != null) hdrGainRange(bracket.exp.size) else 1f
+                if (bracket != null) hdrGainRange(bracket.ev) else 1f
             )
             if (modnetPhoto() && sh.autoPortraitConfirmed && sh.portraitBlurPercent > 0) ModNetMatte.preload() // compile while the shot is taken
             sh.denoiseMode = cfg.denoiseMode
@@ -3363,7 +3404,10 @@ class CameraController(
             sh.fast = cfg.fastMovingObjects
             sh.eight = tv.context.getSharedPreferences("iris_ui", Context.MODE_PRIVATE).getBoolean("photo8", false)
             sh.logId = if (cfg.sensorOutput) 0 else cfg.logInFile(cfg.filterId)
-            sh.iso = if (bracket != null) bracket.iso[hdrRefIndex(bracket.exp.size)] else if (photoManualExposure()) cfg.iso else liveIso
+            sh.upscaleMp = cfg.upscaleMp
+            sh.enhanceMode = if (cfg.sensorOutput) 0 else cfg.enhanceMode
+            sh.enhanceStrength = cfg.enhanceStrength
+            sh.iso = if (bracket != null) bracket.iso[bracket.ev.indexOfFirst { it == 0.0 }] else if (photoManualExposure()) cfg.iso else liveIso
             sh.eyeWanted = cfg.mode == 1 && (cfg.eyeRadialBlur || eyeAuto)
             if (cfg.eyeRadialBlur && cfg.mode == 1 && eyeNx >= 0f && SystemClock.elapsedRealtime() - eyeAtMs < 4_000L) sh.eye = floatArrayOf(eyeNx, eyeNy)
             if (eyeAuto && cfg.mode == 1) {
@@ -3372,7 +3416,7 @@ class CameraController(
                 else sh.eye = null
             }
             if (bracket != null && bracket.exp.size >= 2) {
-                val rIdx = hdrRefIndex(bracket.exp.size)
+                val rIdx = bracket.ev.indexOfFirst { it == 0.0 }
                 val base = bracket.exp[rIdx].toDouble() * bracket.iso[rIdx]
                 sh.hdrRef = rIdx
                 sh.hdrExposure = FloatArray(bracket.exp.size) { ((bracket.exp[it].toDouble() * bracket.iso[it]) / base).toFloat().coerceIn(0.02f, 50f) }
@@ -3487,11 +3531,10 @@ class CameraController(
             endLong()
             ui.onPhotoCaptured()
         }
-        if (sh.format != ImageFormat.RAW_SENSOR) {
-            // the picture is safely in memory: let the shutter be used again while it is written to storage
-            busy = false
-            handler.post { ui.onBusy(false) }
-        }
+        // the picture is in memory: the shutter is free again while it is processed
+        if (sh.format == ImageFormat.RAW_SENSOR) rawJobs.incrementAndGet()
+        busy = false
+        handler.post { ui.onBusy(false) }
         sh.id = jobIds.incrementAndGet()
         prog(sh, 0)
         jobCount.incrementAndGet()
@@ -3575,6 +3618,16 @@ class CameraController(
         if (purkLvl > 0) PhotoGpuProcessor.toneFinish(out, 0f, purkLvl)?.let { fr -> if (out !== bmp) out.recycle(); out = fr }
         if (out !== bmp) bmp.recycle()
         val rawMonoDone = sh.filterId == CineLut.RAW_MONO && sh.format == ImageFormat.RAW_SENSOR
+        // colour enhancement corrects the photo before any look; a LOG picture is meant to stay flat
+        if (sh.enhanceMode > 0 && sh.logId == 0 && !sh.bw && !rawMonoDone) {
+            try {
+                val better = Enhance.apply(AiModels.ctx, out, sh.enhanceMode, sh.enhanceStrength)
+                if (better !== out) { out.recycle(); out = better }
+            } catch (t: Throwable) {
+                Log.w("IrisCam", "Colour enhancement failed", t)
+                handler.post { ui.onMessage("Colour enhancement could not run; photo saved without it") }
+            }
+        }
         // LOG first, so the look sits on top of it
         if (sh.logId > 0) {
             val logged = Look.applyPreset(out, sh.logId, 100)
@@ -3680,7 +3733,7 @@ class CameraController(
     }
 
     /** True when the shot has any look, profile, colour or portrait effect that has to be rendered into the pixels. */
-    private fun needsPixelWork(sh: Shot): Boolean = sh.eight || sh.eyeWanted ||
+    private fun needsPixelWork(sh: Shot): Boolean = sh.enhanceMode > 0 || sh.upscale || sh.eight || sh.eyeWanted ||
         sh.logId > 0 || (sh.filterId > 0 && sh.filterIntensity > 0) || sh.contrast > 0 ||
             sh.rgbRed != 100 || sh.rgbGreen != 100 || sh.rgbBlue != 100 ||
             sh.bw || sh.photoLook != 0 || sh.backgroundColorShift || ToneFx.purk() > 0 || ToneFx.roll() > 0 ||
@@ -3753,7 +3806,7 @@ class CameraController(
             val msg = t.message ?: t.javaClass.simpleName
             handler.post { ui.onMessage("Photo failed: $msg") }
         } finally {
-            if (sh.format == ImageFormat.RAW_SENSOR) busy = false
+            if (sh.format == ImageFormat.RAW_SENSOR) rawJobs.decrementAndGet()
             jobCount.decrementAndGet()
             handler.post { ui.onProcessing(sh.id, -1) }
             val u = saved
@@ -3932,7 +3985,18 @@ class CameraController(
 
     private fun saveBitmap(bmp: Bitmap, name: String, q: Int, sh: Shot? = null): Uri {
         sh?.let { prog(it, 92) }
-        val small = if (sh?.eight == true) eightMp(bmp) else bmp
+        var small = if (sh?.eight == true) eightMp(bmp) else bmp
+        if (sh?.upscale == true) {
+            // Look.upscale works on 8-bit pixels; if memory runs out the photo is saved at its captured size
+            try {
+                val base = if (Deep.isDeep(small)) small.copy(Bitmap.Config.ARGB_8888, false) else small
+                val big = Look.upscale(base, sh.upscaleMp * 1_000_000L)
+                if (base !== small && base !== big) base.recycle()
+                if (big !== small) { if (small !== bmp) small.recycle(); small = big }
+            } catch (e: OutOfMemoryError) {
+                handler.post { ui.onMessage("Not enough memory to upscale: saved at the normal size") }
+            }
+        }
         try {
             val jpeg = if (Deep.isDeep(small)) small.copy(Bitmap.Config.ARGB_8888, true) else small
             // the pixel values are P3 already: tag them so the JPEG carries the P3 profile

@@ -73,6 +73,7 @@ data class Config(
     var gridFlip: Int = 0,
     var previewP: Int = 540,         // video preview stream height: 540p by default (light on the GPU/CPU)
     var previewPhotoP: Int = 720,    // photo preview stream height: 720p by default
+    var vignettePct: Int = 0,        // vintage film looks: extra corner darkening chosen by the user (0-100%)
     var filmGrainPct: Int = 100,     // vintage film looks: how much of the artificial grain to keep (0-100%)
     var antiband: Int = 0,           // 0 = auto, 1 = 50 Hz, 2 = 60 Hz, 3 = off
     var zoomMethod: Int = 0,         // 0 = zoom ratio, 1 = crop region
@@ -102,7 +103,10 @@ data class Config(
     var portrait: Boolean = false,
     var scene: Int = 0,              // photo scene: 0 normal, 1 night, 2 astro, 3 multi-frame HDR fusion
     var hdrFrames: Int = 2,          // HDR bracket: 2 or 3 frames (Mertens), default 2
-    var upscale: Boolean = true,     // default: upscale 8 MP photos to 12.6 MP
+    var upscale: Boolean = false,    // Settings: enlarge saved photos to upscaleMp
+    var enhanceMode: Int = 0,        // saved photos: 0 off, 1 Auto Enhance, 2 AI Enhance
+    var enhanceStrength: Int = 70,
+    var upscaleMp: Int = 24,         // upscale target in megapixels (16-36)
     var bw: Boolean = false,         // photo black and white, high contrast
     var blue: Boolean = false,        // cool blue cinematic photo filter
     var glow: Boolean = false,       // legacy setting migrated to filterId
@@ -194,7 +198,7 @@ data class Config(
         photoW = d.photoW; photoH = d.photoH; flashMode = d.flashMode; timer = d.timer; zsl = d.zsl
         photoNr = d.photoNr; photoNrOff = d.photoNrOff; denoiseMode = d.denoiseMode; photoEdgeLevel = d.photoEdgeLevel
         photoFilterIntensity = d.photoFilterIntensity; photoContrast = d.photoContrast; photoContrastByLens = mutableMapOf()
-        scene = d.scene; hdrFrames = d.hdrFrames; upscale = d.upscale; smartIso = d.smartIso; fastMovingObjects = d.fastMovingObjects
+        scene = d.scene; hdrFrames = d.hdrFrames; upscale = d.upscale; upscaleMp = d.upscaleMp; enhanceMode = d.enhanceMode; enhanceStrength = d.enhanceStrength; smartIso = d.smartIso; fastMovingObjects = d.fastMovingObjects
         bw = d.bw; blue = d.blue; glow = d.glow; photoLook = d.photoLook
         portraitPhotoModeEnabled = d.portraitPhotoModeEnabled; portraitPhotoModel = d.portraitPhotoModel
         portraitBlurPercent = d.portraitBlurPercent; eyeRadialBlur = d.eyeRadialBlur
@@ -235,6 +239,7 @@ data class Config(
         previewP = o.previewP
         previewPhotoP = o.previewPhotoP
         filmGrainPct = o.filmGrainPct
+        vignettePct = o.vignettePct
         antiband = o.antiband
         zoomMethod = o.zoomMethod
         peak = o.peak
@@ -264,6 +269,9 @@ data class Config(
         scene = o.scene
         hdrFrames = o.hdrFrames
         upscale = o.upscale
+        upscaleMp = o.upscaleMp
+        enhanceMode = o.enhanceMode
+        enhanceStrength = o.enhanceStrength
         bw = o.bw
         blue = o.blue
         glow = o.glow
@@ -352,6 +360,7 @@ data class Config(
         .put("previewP", previewP)
         .put("previewPhotoP", previewPhotoP)
         .put("filmGrainPct", filmGrainPct)
+        .put("vignettePct", vignettePct)
         .put("antiband", antiband)
         .put("zoomMethod", zoomMethod)
         .put("peak", peak)
@@ -381,6 +390,9 @@ data class Config(
         .put("scene", scene)
         .put("hdrFrames", hdrFrames)
         .put("upscale", upscale)
+        .put("upscaleMp", upscaleMp)
+        .put("enhanceMode", enhanceMode)
+        .put("enhanceStrength", enhanceStrength)
         .put("bw", bw)
         .put("blue", blue)
         .put("glow", glow)
@@ -530,6 +542,7 @@ data class Config(
                 previewP = o.optInt("previewP", d.previewP).let { if (oldVersion < 19 && it == 720) 540 else if (oldVersion < 24 && it == 480) 540 else it },
                 previewPhotoP = o.optInt("previewPhotoP", d.previewPhotoP),
                 filmGrainPct = o.optInt("filmGrainPct", d.filmGrainPct).coerceIn(0, 100),
+                vignettePct = o.optInt("vignettePct", d.vignettePct).coerceIn(0, 100),
                 antiband = o.optInt("antiband", d.antiband),
                 zoomMethod = o.optInt("zoomMethod", d.zoomMethod),
                 peak = o.optInt("peak", d.peak),
@@ -557,7 +570,10 @@ data class Config(
                 backgroundTemperature = (o.optInt("backgroundTemperature", d.backgroundTemperature).let { if (it == 4) 0 else it }).coerceIn(-100, 100),
                 portrait = o.optBoolean("portrait", d.portrait),
                 scene = o.optInt("scene", d.scene),
-                upscale = if (o.optInt("ver", 0) < 1) true else o.optBoolean("upscale", d.upscale),
+                upscale = o.optBoolean("upscale", d.upscale),
+                upscaleMp = o.optInt("upscaleMp", d.upscaleMp).coerceIn(16, 36),
+                enhanceMode = o.optInt("enhanceMode", d.enhanceMode).coerceIn(0, 2),
+                enhanceStrength = o.optInt("enhanceStrength", d.enhanceStrength).coerceIn(10, 100),
                 bw = selectedFilter == 1,
                 blue = false,
                 glow = false,
