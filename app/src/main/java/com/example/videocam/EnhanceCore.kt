@@ -18,7 +18,7 @@ object EnhanceCore {
     private fun luma(r: Float, g: Float, b: Float) = 0.2126f * r + 0.7152f * g + 0.0722f * b
 
     /** [px] = ARGB pixels of a thumbnail. */
-    fun autoLut(px: IntArray, shadows: Float = 0f, contrast: Float = 0f, colour: Float = 0f, warmth: Float = 0f): FloatArray {
+    fun autoLut(px: IntArray, shadows: Float = 0f, contrast: Float = 0f, colour: Float = 0f, warmth: Float = 0f, n: Int = N): FloatArray {
         val hist = IntArray(256)
         var sumY = 0.0; var sumSat = 0.0
         var wr = 0.0; var wg = 0.0; var wb = 0.0; var wn = 0
@@ -61,10 +61,10 @@ object EnhanceCore {
         gb *= 1f - 0.08f * warmth
         val open = lift + 0.45f * shadows
         val curve = punch + 0.35f * contrast
-        val out = FloatArray(N * N * N * 3)
+        val out = FloatArray(n * n * n * 3)
         var i = 0
-        for (bi in 0 until N) for (gi in 0 until N) for (ri in 0 until N) {
-            fun level(v: Int, gain: Float) = ((v / (N - 1f) * gain - black) / (white - black)).coerceIn(0f, 1f)
+        for (bi in 0 until n) for (gi in 0 until n) for (ri in 0 until n) {
+            fun level(v: Int, gain: Float) = ((v / (n - 1f) * gain - black) / (white - black)).coerceIn(0f, 1f)
             var r = level(ri, gr); var g = level(gi, gg); var b = level(bi, gb)
             val y = luma(r, g, b)
             if (y > 0f) {
@@ -82,6 +82,81 @@ object EnhanceCore {
             out[i++] = (y2 + (r - y2) * boost).coerceIn(0f, 1f)
             out[i++] = (y2 + (g - y2) * boost).coerceIn(0f, 1f)
             out[i++] = (y2 + (b - y2) * boost).coerceIn(0f, 1f)
+        }
+        return out
+    }
+
+    private fun toLinear(v: Float) = if (v <= 0.04045f) v / 12.92f else Math.pow((v + 0.055) / 1.055, 2.4).toFloat()
+    private fun toSrgb(v: Float) = if (v <= 0.0031308f) v * 12.92f else (1.055 * Math.pow(v.toDouble(), 1.0 / 2.4) - 0.055).toFloat()
+
+    /**
+     * Rich Colour: all maths in linear light, sRGB encoding only at the end. Levels from the 0.5 / 99.5 percentiles,
+     * vibrance plus a little subtractive density, and an overall blend that depends on how flat the scene is.
+     */
+    fun richLut(px: IntArray, iso: Int, shadows: Float, contrast: Float, colour: Float, warmth: Float, n: Int = N): FloatArray {
+        val hist = IntArray(256)
+        var sumY = 0.0
+        var wr = 0.0; var wg = 0.0; var wb = 0.0; var wn = 0
+        for (p in px) {
+            val r = ((p shr 16) and 255) / 255f; val g = ((p shr 8) and 255) / 255f; val b = (p and 255) / 255f
+            val y = luma(r, g, b)
+            hist[(y * 255f).toInt().coerceIn(0, 255)]++
+            sumY += y
+            val hi = maxOf(r, g, b)
+            if (y > 0.08f && hi < 0.95f && hi - minOf(r, g, b) < 0.35f * hi) { wr += toLinear(r); wg += toLinear(g); wb += toLinear(b); wn++ }
+        }
+        fun percentile(q: Double): Float {
+            var seen = 0
+            for (i in 0..255) { seen += hist[i]; if (seen >= px.size * q) return i / 255f }
+            return 1f
+        }
+        val meanY = (sumY / px.size).toFloat()
+        val low = percentile(0.005)
+        val spread = percentile(0.95) - percentile(0.05)
+        // 0 = punchy, 1 = flat or hazy
+        val flat = maxOf((0.65f - spread) / 0.35f, (low - 0.02f) / 0.08f).coerceIn(0f, 1f)
+        // night and high ISO stay closer to the original
+        val calm = minOf(((meanY - 0.05f) / 0.20f).coerceIn(0f, 1f), ((3200 - iso) / 2400f).coerceIn(0f, 1f))
+        val blend = 0.35f + 0.40f * flat * calm
+        val levels = 0.5f + 0.2f * flat * calm
+        val black = toLinear(low.coerceAtMost(0.12f)) * levels
+        val white = 1f - (1f - toLinear(percentile(0.995).coerceAtLeast(0.80f))) * levels
+        var gr = 1f; var gg = 1f; var gb = 1f
+        if (wn > px.size / 10) {
+            val grey = (wr + wg + wb) / 3.0
+            fun gain(v: Double) = if (v > 0.0) (1.0 + (grey / v - 1.0) * 0.5).toFloat().coerceIn(0.85f, 1.15f) else 1f
+            gr = gain(wr); gg = gain(wg); gb = gain(wb)
+        }
+        gr *= 1f + 0.12f * warmth
+        gb *= 1f - 0.12f * warmth
+        val power = 1.0 + 0.10 * flat + 0.25 * contrast
+        val vib = (0.25f + 0.15f * flat) * (1f + colour)
+        val out = FloatArray(n * n * n * 3)
+        var i = 0
+        for (bi in 0 until n) for (gi in 0 until n) for (ri in 0 until n) {
+            val sr = ri / (n - 1f); val sg = gi / (n - 1f); val sb = bi / (n - 1f)
+            fun level(v: Float, gain: Float) = ((toLinear(v) * gain - black) / (white - black)).coerceIn(0f, 1f)
+            var r = level(sr, gr); var g = level(sg, gg); var b = level(sb, gb)
+            var y = luma(r, g, b)
+            if (y > 0f) {
+                // contrast around middle grey with a soft shoulder, so lamps and skies keep their colour
+                var v = (0.18 * Math.pow(y / 0.18, power)).toFloat()
+                v += shadows * 0.5f * y * (1f - y) * (1f - y)
+                if (v > 0.75f) v = 0.75f + 0.25f * (1f - Math.exp(-(v - 0.75) / 0.25).toFloat()) + (v - 0.75f).coerceAtLeast(0f) * 0.1f
+                val k = minOf(v.coerceAtLeast(0f) / y, 1f / maxOf(r, g, b))
+                r *= k; g *= k; b *= k
+                y = luma(r, g, b)
+            }
+            val hi = maxOf(sr, sg, sb)
+            val sat = if (hi > 0f) (hi - minOf(sr, sg, sb)) / hi else 0f
+            val skin = sr > sg && sg > sb && sat in 0.15f..0.65f
+            val boost = 1f + vib * (1f - sat) * (if (skin) 0.3f else 1f)
+            val dense = 1f - 0.12f * ((sat - 0.6f) / 0.4f).coerceIn(0f, 1f)
+            fun put(c: Float, src: Float) {
+                val e = toSrgb(((y + (c - y) * boost) * dense).coerceIn(0f, 1f))
+                out[i++] = (src + (e - src) * blend).coerceIn(0f, 1f)
+            }
+            put(r, sr); put(g, sg); put(b, sb)
         }
         return out
     }

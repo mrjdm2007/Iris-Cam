@@ -179,6 +179,17 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private var readyNo = 0
     private var readyFrame = 0L
 
+    /** Where the picture actually shows, in [root] coordinates. */
+    private fun previewRect(): android.graphics.RectF {
+        val r = android.graphics.RectF(0f, 0f, tv.width.toFloat(), tv.height.toFloat())
+        tv.getTransform(null).mapRect(r)
+        r.intersect(0f, 0f, tv.width.toFloat(), tv.height.toFloat())
+        val at = IntArray(2); tv.getLocationInWindow(at)
+        val base = IntArray(2); root.getLocationInWindow(base)
+        r.offset((at[0] - base[0]).toFloat(), (at[1] - base[1]).toFloat())
+        return r
+    }
+
     /** Holds a blurred copy of the last picture over a mode or lens switch, then fades into the new one. */
     private fun smoothSwitch(label: String, zoomTo: Float, change: () -> Unit) {
         if (swap != null) return // one switch at a time: fast repeated taps can't stack camera restarts
@@ -195,6 +206,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             if (swap === cover) swap = null
         }
         var zoomer: android.animation.ValueAnimator? = null
+        val oldRect = previewRect()
+        var morph: ((Runnable) -> Unit) = { it.run() }
         if (shot != null) {
             val at = IntArray(2); tv.getLocationInWindow(at)
             val base = IntArray(2); root.getLocationInWindow(base)
@@ -230,6 +243,39 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     dp(18).toFloat(), dp(18).toFloat(), android.graphics.Shader.TileMode.CLAMP))
             }
             cover.addView(soft, FrameLayout.LayoutParams(MATCH, MATCH))
+            // photo and video frame the preview differently: glide the held picture to the new shape before revealing it
+            morph = { done ->
+                val to = previewRect()
+                if (maxOf(Math.abs(to.left - oldRect.left), Math.abs(to.top - oldRect.top),
+                        Math.abs(to.right - oldRect.right), Math.abs(to.bottom - oldRect.bottom)) < dp(4)) done.run()
+                else {
+                    val from = android.graphics.Matrix(image.imageMatrix)
+                    val fromSoft = android.graphics.Matrix(soft.imageMatrix)
+                    android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                        duration = 220
+                        interpolator = android.view.animation.PathInterpolator(0.4f, 0f, 0.2f, 1f)
+                        addUpdateListener {
+                            val t = it.animatedValue as Float
+                            fun mix(a: Float, b: Float) = a + (b - a) * t
+                            val r = android.graphics.RectF(mix(oldRect.left, to.left), mix(oldRect.top, to.top),
+                                mix(oldRect.right, to.right), mix(oldRect.bottom, to.bottom))
+                            val k = maxOf(r.width() / oldRect.width(), r.height() / oldRect.height())
+                            val move = android.graphics.Matrix().apply {
+                                setTranslate(-oldRect.centerX(), -oldRect.centerY()); postScale(k, k); postTranslate(r.centerX(), r.centerY())
+                            }
+                            val box = android.graphics.Rect(); r.roundOut(box)
+                            image.imageMatrix = android.graphics.Matrix(from).apply { postConcat(move) }
+                            soft.imageMatrix = android.graphics.Matrix(fromSoft).apply { postConcat(move) }
+                            image.clipBounds = box
+                            soft.clipBounds = box
+                        }
+                        addListener(object : android.animation.AnimatorListenerAdapter() {
+                            override fun onAnimationEnd(animation: android.animation.Animator) { done.run() }
+                        })
+                        start()
+                    }
+                }
+            }
             soft.animate().alpha(1f).setDuration(SWITCH_IN_MS).start()
             // only ever scale up: shrinking the frame showed a black border around it
             val end = if (zoomTo > 1f) 1.08f else 1.03f
@@ -265,8 +311,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
                         val took = SystemClock.elapsedRealtime() - tapped
                         android.util.Log.i("IrisCam", "SWITCH $label: $took ms")
                         lastSwitchMs = took // shown in the load readout
-                        cover.animate().alpha(0f).setDuration(SWITCH_OUT_MS).setInterpolator(android.view.animation.AccelerateDecelerateInterpolator())
-                            .withEndAction { clear() }.start()
+                        morph(Runnable {
+                            cover.animate().alpha(0f).setDuration(SWITCH_OUT_MS).setInterpolator(android.view.animation.AccelerateDecelerateInterpolator())
+                                .withEndAction { clear() }.start()
+                        })
                     } else ui.postDelayed(this, 16)
                 }
             }
@@ -3987,6 +4035,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun videoImageItems(): List<Pair<String, () -> Unit>> = listOf(
         videoSaturationItem(),
+        "Video enhance: ${listOf("Off", "Auto Enhance", "Rich Colour")[cfg.videoEnhance]}" to {
+            if (idle()) choose("Video enhance", listOf("Off", "Auto Enhance", "Rich Colour")) {
+                cfg.videoEnhance = it
+                if (it > 0 && (cfg.filterId > 0 || cfg.logId > 0) && !(cam.portraitVideoActive() && !cam.portraitLooksAllowed())) toast("Turn off the look and LOG to see video enhance")
+                streamChanged()
+            }
+        },
         meteringItem(),
         sensorOutputItem(),
         sensorSettingsItem(),
@@ -4642,7 +4697,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             choose("Purkinje shift (low-light colour)", ToneFx.PURK_NAMES) { cfg.purkinje = it; cfgDirty = true; store.save("last", cfg); streamChanged() }
         },
         "Performance: ${if (Perf.cores == 0) "Auto" else "${Perf.cores} of ${Perf.total()} cores"}…" to { showPerformanceDialog() },
-        "Colour enhance: ${Enhance.NAMES[cfg.enhanceMode.coerceIn(0, 2)]}…" to { showEnhanceDialog() },
+        "Colour enhance: ${Enhance.NAMES[cfg.enhanceMode.coerceIn(0, 3)]}…" to { showEnhanceDialog() },
         "Upscale photos: ${if (cfg.upscale) "${cfg.upscaleMp} MP" else "Off"}…" to { showUpscaleDialog() },
         "Location tag: ${if (locationOn()) "On" else "Off"}" to { toggleLocation() },
         "Auto LUT strength: ${if (cfg.autoLut) "On" else "Off"}" to {
@@ -4666,7 +4721,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 else "ZSL off: each photo is exposed fresh when you press the shutter"
             )
         },
-        "Autofocus eye quality: ${listOf("Low", "Medium", "High", "Excellent")[eyeQuality()]}" to {
+        "Autofocus eye quality: ${if (cfg.mode == 1 && cfg.fastMovingObjects) "Excellent (Fast moving objects)" else listOf("Low", "Medium", "High", "Excellent")[eyeQuality()]}" to {
             choose("Eye autofocus quality", listOf("Low", "Medium", "High", "Excellent")) {
                 getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("eye_q", it).apply()
             }
@@ -5128,7 +5183,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun switchMode() {
         if (!idle()) return
         cancelCountdown()
-        smoothSwitch(if (cfg.mode == 0) "Photo" else "Video", if (cfg.mode == 1) 1.16f else 0.86f) { applyModeSwitch() }
+        smoothSwitch(if (cfg.mode == 0) "Photo" else "Video", 1.16f) { applyModeSwitch() }
     }
 
     private fun applyModeSwitch() {
@@ -5303,7 +5358,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun showEnhanceDialog() {
         val box = settingBox()
-        val about = listOf("Photos are saved as captured", "Levels, shadows, white balance and vibrance", "On-device model picks the colour grade")
+        val about = listOf("Photos are saved as captured", "Levels, shadows, white balance and vibrance", "On-device model picks the colour grade", "Film-like colour in linear light, stronger only on flat or hazy shots")
         val cards = ArrayList<LinearLayout>()
         val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val fine = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -5315,7 +5370,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 card.isSelected = on
             }
             controls.visibility = if (cfg.enhanceMode == Enhance.OFF) View.GONE else View.VISIBLE
-            fine.visibility = if (cfg.enhanceMode == Enhance.AUTO) View.VISIBLE else View.GONE
+            fine.visibility = if (cfg.enhanceMode == Enhance.AUTO || cfg.enhanceMode == Enhance.RICH) View.VISIBLE else View.GONE
         }
         Enhance.NAMES.forEachIndexed { i, name ->
             val card = LinearLayout(this).apply {
@@ -6290,7 +6345,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // between detections the green box keeps moving along the Kalman prediction (only while Eye AF is on)
         if (eyeFaceStreak > 3 && eyeMisses < 3) eyeFilter.predict(now)?.let { eyeView.show(it.first, it.second) }
         // Accurate and quick while recording video and in photo mode; relaxed in video standby.
-        val q = eyeQuality()
+        val fast = cfg.mode == 1 && cfg.fastMovingObjects
+        val q = if (fast) 3 else eyeQuality() // Fast moving objects always runs at Excellent, whatever is picked in the menu
         val accurate = q == 3 || (q == 2 && (cam.recording || cfg.mode == 1))
         eyeTracker.quality = q
         cam.eyeQuality = q
@@ -6339,7 +6395,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     // person check for the eye radial blur: this same eye-AF detection in 10 consecutive frames, barely moving
                     val person = personConfirm.push(det.faceCx, det.faceCy, det.faceW)
                     // Face AF first (a big, steady target); once the eye has settled, a small box on the eye.
-                    val (ex, ey) = eyeFilter.update(det.eyeX, det.eyeY, t)
+                    val (sx, sy) = eyeFilter.update(det.eyeX, det.eyeY, t)
+                    // aim where the eye will be by the time the lens gets there
+                    val lead = if (fast) eyeFilter.predict(t + 120L) else null
+                    val ex = lead?.first ?: sx
+                    val ey = lead?.second ?: sy
                     eyeView.show(ex, ey)
                     cam.noteEyeBox(ex, ey)
                     cam.noteEye(if (person) ex else -1f, ey) // eye radial blur is photo-only now (video recorder no longer blurs)
@@ -6422,7 +6482,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 if (falseOn && !cam.recording) sampleFalseColor()
                 if (cfg.peak > 0) samplePeaking()
             }
-            if (afReady && !cam.analysisPaused) { sampleEyes(); smartFocus.tick() }
+            if (afReady && !cam.analysisPaused) { sampleEyes(); smartFocus.tick(); cam.tickVideoEnhance() }
             fastLensGuard()
             shotGuides.tick()
             if (!videoDefaultDone && cam.sizes.isNotEmpty()) {
@@ -6486,7 +6546,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (gl) {
             // The GPU preview draws the look itself (colour matrix + optional 3D LUT).
             val sat = if (cfg.mode == 0) cfg.videoSaturation / 100f else 1f
-            val glKey = listOf(lookId, intensity, cfg.rgbRed, cfg.rgbGreen, cfg.rgbBlue, contrast, cfg.mode, cam.lutFlat(), sat, cfg.exactPreview, logUnderLook).hashCode()
+            val glKey = listOf(lookId, intensity, cfg.rgbRed, cfg.rgbGreen, cfg.rgbBlue, contrast, cfg.mode, cam.lutFlat(), sat, cfg.exactPreview, logUnderLook, cfg.videoEnhance, cam.videoEnhanceOn()).hashCode()
             if (appliedPreviewGl && glKey == lastGlKey) return
             lastGlKey = glKey
             runCatching { tv.setLayerPaint(null) }
@@ -6501,11 +6561,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
             g.useLut(
                 if (logUnderLook > 0) CineLut.stack(logUnderLook, lookId, intensity / 100f,
                     if (lookId > 0) Look.videoFilterMatrix(lookId, intensity, 100, 100, 100) else null)
-                else if (lookId > 0) CineLut.get(lookId, cam.lutFlat()) else null
+                else if (lookId > 0) CineLut.get(lookId, cam.lutFlat())
+                else if (cam.videoEnhanceOn()) cam.videoEnhanceData else null
             )
             g.filmGrain = if (lookId > 0) FilmFx.grain(lookId) else 0f
             g.filmArt = if (lookId > 0 && cfg.mode == 0) FilmFx.artifacts(lookId) else 0f
-            g.lutStrength = if (logUnderLook > 0) 1f else intensity.coerceIn(0, 100) / 100f
+            g.lutStrength = if (logUnderLook > 0 || (lookId == 0 && cam.videoEnhanceOn())) 1f else intensity.coerceIn(0, 100) / 100f
             appliedPreviewGl = true
             appliedPreviewFilterId = Int.MIN_VALUE
             return

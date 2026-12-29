@@ -104,6 +104,7 @@ data class Config(
     var scene: Int = 0,              // photo scene: 0 normal, 1 night, 2 astro, 3 multi-frame HDR fusion
     var hdrFrames: Int = 2,          // HDR bracket: 2 or 3 frames (Mertens), default 2
     var upscale: Boolean = false,    // Settings: enlarge saved photos to upscaleMp
+    var videoEnhance: Int = 0,       // live video colour: 0 off, 1 Auto Enhance, 2 Rich Colour
     var enhanceMode: Int = 1,        // saved photos: 0 off, 1 Auto Enhance, 2 AI Enhance
     var enhanceStrength: Int = 70,
     var enhanceShadows: Int = 0,        // Auto Enhance fine tune, -50..50
@@ -202,7 +203,7 @@ data class Config(
         photoW = d.photoW; photoH = d.photoH; flashMode = d.flashMode; timer = d.timer; zsl = d.zsl
         photoNr = d.photoNr; photoNrOff = d.photoNrOff; denoiseMode = d.denoiseMode; photoEdgeLevel = d.photoEdgeLevel
         photoFilterIntensity = d.photoFilterIntensity; photoContrast = d.photoContrast; photoContrastByLens = mutableMapOf()
-        scene = d.scene; hdrFrames = d.hdrFrames; upscale = d.upscale; upscaleMp = d.upscaleMp; enhanceMode = d.enhanceMode; enhanceStrength = d.enhanceStrength; enhanceShadows = d.enhanceShadows; enhanceContrast = d.enhanceContrast; enhanceColour = d.enhanceColour; enhanceWarmth = d.enhanceWarmth; smartIso = d.smartIso; fastMovingObjects = d.fastMovingObjects
+        scene = d.scene; hdrFrames = d.hdrFrames; upscale = d.upscale; upscaleMp = d.upscaleMp; enhanceMode = d.enhanceMode; videoEnhance = d.videoEnhance; enhanceStrength = d.enhanceStrength; enhanceShadows = d.enhanceShadows; enhanceContrast = d.enhanceContrast; enhanceColour = d.enhanceColour; enhanceWarmth = d.enhanceWarmth; smartIso = d.smartIso; fastMovingObjects = d.fastMovingObjects
         bw = d.bw; blue = d.blue; glow = d.glow; photoLook = d.photoLook
         portraitPhotoModeEnabled = d.portraitPhotoModeEnabled; portraitPhotoModel = d.portraitPhotoModel
         portraitBlurPercent = d.portraitBlurPercent; eyeRadialBlur = d.eyeRadialBlur
@@ -275,6 +276,7 @@ data class Config(
         upscale = o.upscale
         upscaleMp = o.upscaleMp
         enhanceMode = o.enhanceMode
+        videoEnhance = o.videoEnhance
         enhanceStrength = o.enhanceStrength
         enhanceShadows = o.enhanceShadows
         enhanceContrast = o.enhanceContrast
@@ -400,6 +402,7 @@ data class Config(
         .put("upscale", upscale)
         .put("upscaleMp", upscaleMp)
         .put("enhanceMode", enhanceMode)
+        .put("videoEnhance", videoEnhance)
         .put("enhanceStrength", enhanceStrength)
         .put("enhanceShadows", enhanceShadows)
         .put("enhanceContrast", enhanceContrast)
@@ -585,7 +588,8 @@ data class Config(
                 upscale = o.optBoolean("upscale", d.upscale),
                 upscaleMp = o.optInt("upscaleMp", d.upscaleMp).coerceIn(16, 36),
                 // v26: Auto Enhance became the default; installs still on the old "Off" default move to it once
-                enhanceMode = o.optInt("enhanceMode", d.enhanceMode).let { if (oldVersion < 26 && it == 0) 1 else it }.coerceIn(0, 2),
+                enhanceMode = o.optInt("enhanceMode", d.enhanceMode).let { if (oldVersion < 26 && it == 0) 1 else it }.coerceIn(0, 3),
+                videoEnhance = o.optInt("videoEnhance", d.videoEnhance).coerceIn(0, 2),
                 enhanceStrength = o.optInt("enhanceStrength", d.enhanceStrength).coerceIn(10, 100),
                 enhanceShadows = o.optInt("enhanceShadows", d.enhanceShadows).coerceIn(-50, 50),
                 enhanceContrast = o.optInt("enhanceContrast", d.enhanceContrast).coerceIn(-50, 50),

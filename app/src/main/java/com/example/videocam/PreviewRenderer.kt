@@ -68,6 +68,9 @@ class PreviewGrade {
 
     /** Only measure clipping while highlight-weighted metering is on. */
     @Volatile var wantClipStats: Boolean = false
+    /** Video enhance: ask for a small copy of the camera picture, before any grading. */
+    @Volatile var wantSample: Boolean = false
+    @Volatile var sample: IntArray? = null
 
     /** Portrait video + peaking: show which parts stay sharp (inside the mask) instead of plain edges. */
     @Volatile var portraitPeak: Boolean = false
@@ -610,7 +613,7 @@ class PreviewRenderer(
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             drawMirror(ts)
             grabPass(if (sw[0] > 0) sw[0] else outW, if (sh[0] > 0) sh[0] else outH)
-            if (statsOk && grade.wantClipStats) {
+            if (statsOk && (grade.wantClipStats || grade.wantSample)) {
                 if (++frameCount % 8 == 0) clipStats()
             } else if (grade.clipFraction >= 0f || grade.meanLuma >= 0f) {
                 grade.clipFraction = -1f
@@ -728,6 +731,10 @@ class PreviewRenderer(
                 val b = statsBuf.get(i * 4 + 2).toInt() and 0xFF
                 if (maxOf(r, maxOf(g, b)) >= 250) clipped++
                 lumaSum += (r * 54 + g * 183 + b * 19) shr 8
+            }
+            if (grade.wantSample) grade.sample = IntArray(64 * 36) {
+                (0xFF shl 24) or ((statsBuf.get(it * 4).toInt() and 0xFF) shl 16) or
+                    ((statsBuf.get(it * 4 + 1).toInt() and 0xFF) shl 8) or (statsBuf.get(it * 4 + 2).toInt() and 0xFF)
             }
             grade.clipFraction = clipped / (64f * 36f)
             grade.meanLuma = lumaSum / (64f * 36f * 255f)

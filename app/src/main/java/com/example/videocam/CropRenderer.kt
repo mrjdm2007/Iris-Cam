@@ -41,7 +41,7 @@ class CropRenderer(
     contrastStrength: Float = 0.1f,
     private val portraitOutput: Boolean = false,
     private val onRenderError: ((String) -> Unit)? = null,
-    private val lut: CineLut.Data? = null,
+    @Volatile private var lut: CineLut.Data? = null,
     /** Live LUT strength 0..1 (adaptive indoor / outdoor strength changes it while recording). */
     @Volatile var lutStrength: Float = 1f,
     /** Red chroma kept after the look. 1.0 = no red chroma cut (left to the RGB sliders). */
@@ -232,6 +232,20 @@ class CropRenderer(
                 activeFilterMatrix = copy
                 activeContrastStrength = contrast.coerceIn(0f, 1f)
             }
+        }
+    }
+
+    /** Replaces the LUT while recording (video enhance follows the scene). */
+    fun setLut(d: CineLut.Data) {
+        if (released) return
+        handler.post {
+            if (released) return@post
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTex)
+            GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+            GlUtil.uploadLutTexture(d)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            lut = d
         }
     }
 

@@ -1,6 +1,14 @@
 package com.example.videocam
 
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.ComposeShader
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.RadialGradient
+import android.graphics.Shader
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
@@ -15,7 +23,7 @@ import kotlin.math.pow
 /**
  * Photo-only "eye radial blur": a subtle blur that grows gently with distance from the eye. Two blur strengths are
  * blended in through smooth radial masks (a mild one starting early, a stronger one starting later), so there is no
- * edge and nothing looks cut out. Both blends run on the GPU.
+ * edge and nothing looks cut out. Runs on the CPU canvas.
  */
 object PhotoEyeBlur {
     private fun smooth(e0: Float, e1: Float, v: Float): Float {
@@ -32,7 +40,7 @@ object PhotoEyeBlur {
                 .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL).setMinFaceSize(0.05f).build()
         )
         try {
-            val face = Tasks.await(detector.process(InputImage.fromBitmap(small, 0)), 8, TimeUnit.SECONDS)
+            val face = Tasks.await(detector.process(InputImage.fromBitmap(if (small.config == Bitmap.Config.ARGB_8888) small else small.copy(Bitmap.Config.ARGB_8888, false), 0)), 8, TimeUnit.SECONDS)
                 .let { faces ->
                     faces.firstOrNull { hint != null && it.boundingBox.contains((hint[0] * small.width).toInt(), (hint[1] * small.height).toInt()) }
                         ?: faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
@@ -48,31 +56,67 @@ object PhotoEyeBlur {
         }
     }.getOrNull()
 
-    /** [ex], [ey]: the eye as a fraction of the upright picture (0,0 = top left). Returns a new bitmap, or null if the GPU path failed. */
+    /** 3x3-style box blur of a small copy, so it enlarges without blocks. */
+    private fun soften(b: Bitmap, r: Int) {
+        val w = b.width; val h = b.height
+        var a = IntArray(w * h); b.getPixels(a, 0, w, 0, 0, w, h)
+        var c = IntArray(w * h)
+        for (horizontal in booleanArrayOf(true, false)) {
+            for (y in 0 until h) for (x in 0 until w) {
+                var rs = 0; var gs = 0; var bs = 0
+                for (i in -r..r) {
+                    val p = a[if (horizontal) y * w + (x + i).coerceIn(0, w - 1) else (y + i).coerceIn(0, h - 1) * w + x]
+                    rs += (p shr 16) and 255; gs += (p shr 8) and 255; bs += p and 255
+                }
+                val n = 2 * r + 1
+                c[y * w + x] = (0xFF shl 24) or ((rs / n) shl 16) or ((gs / n) shl 8) or (bs / n)
+            }
+            val t = a; a = c; c = t
+        }
+        b.setPixels(a, 0, w, 0, 0, w, h)
+    }
+
+    /**
+     * [ex], [ey]: the eye as a fraction of the upright picture (0,0 = top left). Drawn on the CPU canvas with small
+     * blurred copies, so it needs no GPU context and no extra full-size bitmaps. Draws into [src] when it is mutable.
+     */
     fun apply(src: Bitmap, ex: Float, ey: Float, faceW: Float = 0f): Bitmap? {
         if (src.isRecycled || src.width < 16 || src.height < 16) return null
-        val mw = 192
-        val mh = (mw.toFloat() * src.height / src.width).toInt().coerceAtLeast(8)
         val w = src.width.toFloat(); val h = src.height.toFloat()
         val cx = ex.coerceIn(0f, 1f) * w; val cy = ey.coerceIn(0f, 1f) * h
         val maxD = max(max(hypot(cx, cy), hypot(w - cx, cy)), max(hypot(cx, h - cy), hypot(w - cx, h - cy)))
-        // three strengths fade in one after another with wide overlaps, so the blur builds up gradually
-        val scale = max(1f, max(src.width, src.height) / 3000f) // radius follows the picture size
-        val levels = listOf(Triple(5f, 0.08f, 0.45f), Triple(14f, 0.28f, 0.70f), Triple(32f, 0.50f, 1.0f))
-        var out: Bitmap = src
-        val inner = (faceW * w * 0.7f / maxD).coerceAtMost(0.4f) // the whole face stays sharp
-        for ((radius, from, to) in levels) {
-            val keep = FloatArray(mw * mh) // 1 = keep the sharper picture
-            for (y in 0 until mh) for (x in 0 until mw) {
-                val d = hypot((x + 0.5f) / mw * w - cx, (y + 0.5f) / mh * h - cy) / maxD
-                keep[y * mw + x] = 1f - smooth(max(from, inner), max(to, inner + 0.35f), d)
+        val inner = (faceW * w * 0.7f / maxD).coerceIn(0f, 0.4f) // the whole face stays sharp
+        // copy factor, box radius, where the level starts and where it is fully in
+        val levels = listOf(floatArrayOf(2f, 1f, 0.08f, 0.45f), floatArrayOf(4f, 2f, 0.28f, 0.70f), floatArrayOf(8f, 3f, 0.50f, 1.0f))
+        val scale = max(1f, max(src.width, src.height) / 4000f)
+        // all copies come from the sharp picture, before it is drawn on
+        var cur = src
+        var factor = 1f
+        val copies = levels.map { l ->
+            while (factor < l[0]) {
+                val next = Bitmap.createScaledBitmap(cur, max(1, cur.width / 2), max(1, cur.height / 2), true)
+                if (cur !== src && cur !== next) cur.recycle()
+                cur = next; factor *= 2f
             }
-            val blur = PhotoGpuProcessor.gaussianBlur(src, radius * scale)
-            val next = blur?.let { PhotoGpuProcessor.blendPortrait(out, it, keep, mw, mh) }
-            blur?.recycle()
-            if (next == null) return if (out === src) null else out
-            if (out !== src) out.recycle()
-            out = next
+            val copy = cur.copy(Bitmap.Config.ARGB_8888, true)
+            soften(copy, (l[1] * scale).toInt())
+            copy
+        }
+        if (cur !== src) cur.recycle()
+        val out = if (src.isMutable) src else src.copy(src.config ?: Bitmap.Config.ARGB_8888, true) ?: return null
+        val canvas = Canvas(out)
+        copies.forEachIndexed { i, copy ->
+            val from = max(levels[i][2], inner)
+            val to = max(levels[i][3], inner + 0.35f)
+            val picture = BitmapShader(copy, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            picture.setLocalMatrix(Matrix().apply { setScale(w / copy.width, h / copy.height) })
+            val mask = RadialGradient(cx, cy, maxD * to,
+                intArrayOf(0, 0, 0x80000000.toInt(), 0xFF000000.toInt()),
+                floatArrayOf(0f, from / to, (from + to) / (2f * to), 1f), Shader.TileMode.CLAMP)
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+            paint.shader = ComposeShader(picture, mask, PorterDuff.Mode.DST_IN)
+            canvas.drawRect(0f, 0f, w, h, paint)
+            copy.recycle()
         }
         return out
     }

@@ -1003,7 +1003,7 @@ class CameraController(
                 ui.onMessage("Portrait video at this size/frame rate: stabilization and noise reduction are switched off.")
             }
             val useGlRenderer = ToneFx.hlc > 0f || cropIt || superSteadyActive() || (cfg.gentleExposure && !cfg.manualExposure) || fId > 0 || logV > 0 || Perf.evGain != 1f || cfg.portrait || rgbActive || videoContrast > 0 ||
-                renderedOut || pvEligible || satOn
+                renderedOut || pvEligible || satOn || videoEnhanceOn()
             // outSize() already returns swapped dimensions for gyro-selected portrait mode.
             // Keep the GL input in sensor landscape dimensions and the encoder target portrait.
             val portraitOutput = cfg.portrait && !cropIt
@@ -1084,10 +1084,11 @@ class CameraController(
                     },
                     lut = if (logV > 0) CineLut.stack(logV, fId, CineLut.strength(fId, cfg.filterIntensity) / 100f,
                         if (fId > 0) Look.videoFilterMatrix(fId, cfg.filterIntensity, 100, 100, 100) else null)
-                    else if (fId > 0) CineLut.get(fId, lutFlat()) else null,
+                    else if (fId > 0) CineLut.get(fId, lutFlat())
+                    else if (videoEnhanceOn()) videoEnhanceData ?: identityLut() else null,
                     filmGrain = FilmFx.grain(fId),
                     filmArt = FilmFx.artifacts(fId),
-                    lutStrength = if (logV > 0) 1f else if (adaptiveLutOn()) lutStrengthNow else CineLut.strength(fId, cfg.filterIntensity) / 100f,
+                    lutStrength = if (logV > 0 || videoEnhanceOn()) 1f else if (adaptiveLutOn()) lutStrengthNow else CineLut.strength(fId, cfg.filterIntensity) / 100f,
                     // Blur radius is fixed at the 12% maximum; the live strength (0..1 of that) follows the focus
                     // slider, lens and face count (see tickPortraitRamp).
                     portraitBlur = if (pvEligible) portraitMaxPct() / 100f else 0f,
@@ -1572,7 +1573,7 @@ class CameraController(
                 afLocked -> listOf(CameraMetadata.CONTROL_AF_MODE_AUTO)
                 // While recording, always use the video AF mode: it moves the lens gently instead of snapping
                 // (the "fast" picture mode hunts, which shows as focus pulses when a subject turns).
-                cfg.afFast && !recording -> listOf(
+                (cfg.afFast || (cfg.fastMovingObjects && cfg.mode == 1)) && !recording -> listOf(
                     CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
                     CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
                 )
@@ -1701,6 +1702,101 @@ class CameraController(
     private var sceneOutdoor = false
     private var lutTickMs = 0L
     val sceneIsOutdoor: Boolean get() = sceneOutdoor
+
+    // ---- video enhance: the photo colour options, followed live ----
+    private val enhanceWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "video-enhance").apply { priority = Thread.MIN_PRIORITY } // never competes with the encoder
+    }
+    private val videoLutSize = 17
+    private var enhanceSeen: IntArray? = null
+    private var enhanceKey = 0
+    @Volatile private var enhanceSettled = false
+    @Volatile private var enhanceBusy = false
+    private var enhanceAt = 0L
+    private var enhanceFloats: FloatArray? = null
+    private var enhanceFor = 0
+    @Volatile var videoEnhanceData: CineLut.Data? = null
+        private set
+
+    /** Video only (portrait video included), and only when no look, LOG or sensor output owns the colour. */
+    fun videoEnhanceOn(): Boolean = cfg.mode == 0 && cfg.videoEnhance > 0 && !cfg.sensorOutput &&
+        !highSpeed && ((cfg.filterId <= 0 && cfg.logId <= 0) || (portraitVideoActive() && !portraitLooksAllowed()))
+
+    /** Called from the UI ticker: analyses about once every 0.7 s and eases towards the new colour. */
+    fun tickVideoEnhance() {
+        val on = videoEnhanceOn()
+        grade.wantSample = on
+        if (!on) return
+        val px = grade.sample ?: return
+        val now = SystemClock.elapsedRealtime()
+        val hot = Build.VERSION.SDK_INT >= 29 &&
+            ctx.getSystemService(android.os.PowerManager::class.java).currentThermalStatus >= 2
+        if (enhanceBusy || now - enhanceAt < (if (hot) 1500L else 500L)) return
+        enhanceAt = now
+        enhanceBusy = true
+        val mode = cfg.videoEnhance
+        val strength = cfg.enhanceStrength
+        val t = floatArrayOf(cfg.enhanceShadows / 50f, cfg.enhanceContrast / 50f, cfg.enhanceColour / 50f, cfg.enhanceWarmth / 50f)
+        val iso = liveIso
+        // nothing to do while the scene and settings hold still and the colour has arrived
+        val key = listOf(mode, strength, t[0], t[1], t[2], t[3], iso / 400).hashCode()
+        val seen = enhanceSeen
+        if (enhanceSettled && key == enhanceKey && seen != null && seen.size == px.size) {
+            var diff = 0L
+            for (i in px.indices) diff += Math.abs(((px[i] shr 8) and 255) - ((seen[i] shr 8) and 255))
+            if (diff < px.size * 3L) { enhanceBusy = false; return }
+        }
+        enhanceSeen = px
+        enhanceKey = key
+        enhanceWorker.execute {
+            try {
+                val target = if (mode == 2) EnhanceCore.richLut(px, iso, t[0], t[1], t[2], t[3], videoLutSize)
+                    else EnhanceCore.autoLut(px, t[0], t[1], t[2], t[3], videoLutSize)
+                val k = if (mode == 2) (strength / 70f).coerceAtMost(1f) else strength / 100f
+                val n = videoLutSize
+                for (i in target.indices) {
+                    val node = i / 3
+                    val step = when (i % 3) { 0 -> node % n; 1 -> node / n % n; else -> node / (n * n) }
+                    val id = step / (n - 1f)
+                    target[i] = id + (target[i] - id) * k
+                }
+                val old = enhanceFloats?.takeIf { enhanceFor == mode }
+                var change = 1f
+                if (old != null) {
+                    change = 0f
+                    for (i in target.indices) {
+                        change = maxOf(change, Math.abs(target[i] - old[i]))
+                        target[i] = old[i] + (target[i] - old[i]) * 0.22f // eased, so it never flickers or pumps
+                    }
+                }
+                enhanceSettled = change <= 0.006f
+                if (!enhanceSettled) {
+                    enhanceFloats = target
+                    enhanceFor = mode
+                    val data = CineLut.Data(n, target, pure = true)
+                    videoEnhanceData = data
+                    if (videoEnhanceOn()) {
+                        grade.useLut(data)
+                        grade.lutStrength = 1f
+                        crop?.setLut(data)
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                enhanceBusy = false
+            }
+        }
+    }
+
+    /** What the recorder starts with before the first analysis: no change. */
+    private fun identityLut(): CineLut.Data {
+        val n = videoLutSize
+        return CineLut.Data(n, FloatArray(n * n * n * 3) {
+            val node = it / 3
+            val step = when (it % 3) { 0 -> node % n; 1 -> node / n % n; else -> node / (n * n) }
+            step / (n - 1f)
+        }, pure = true)
+    }
 
     /** True when the current look is a LUT whose strength follows the scene. */
     fun adaptiveLutOn(): Boolean {
@@ -2361,7 +2457,7 @@ class CameraController(
         if (r.width() <= 0 || r.height() <= 0) return
         val old = faceRegion
         // only re-aim when the target has really moved (half a box), so autofocus doesn't hunt
-        val thr = maxOf(a.width() * 0.012f, half * (if (eyeQuality == 3) 0.3f else 0.5f)) * (if (recording) 1.5f else 1f)
+        val thr = maxOf(a.width() * 0.012f, half * (if (cfg.fastMovingObjects) 0.15f else if (eyeQuality == 3) 0.3f else 0.5f)) * (if (recording) 1.5f else 1f)
         val moved = old == null ||
             abs(old.rect.centerX() - r.centerX()) > thr ||
             abs(old.rect.centerY() - r.centerY()) > thr ||
@@ -2371,7 +2467,8 @@ class CameraController(
             lastRegionMs = nowMs
             handler.post {
                 updateRepeating()
-                rescanAf()
+                // restarting the scan on every move makes continuous AF hunt on a fast subject
+                if (!cfg.fastMovingObjects || old == null) rescanAf()
             }
         }
     }
@@ -3623,7 +3720,7 @@ class CameraController(
         // colour enhancement corrects the photo before any look; a LOG picture is meant to stay flat
         if (sh.enhanceMode > 0 && sh.logId == 0 && !sh.bw && !rawMonoDone) {
             try {
-                val better = Enhance.apply(AiModels.ctx, out, sh.enhanceMode, sh.enhanceStrength, sh.enhanceTune)
+                val better = Enhance.apply(AiModels.ctx, out, sh.enhanceMode, sh.enhanceStrength, sh.enhanceTune, sh.iso)
                 if (better !== out) { out.recycle(); out = better }
             } catch (t: Throwable) {
                 Log.w("IrisCam", "Colour enhancement failed", t)
@@ -3682,7 +3779,7 @@ class CameraController(
             if (e == null) handler.post { ui.onMessage("No face found: photo saved without eye blur") }
             else {
                 val eb = runCatching { PhotoEyeBlur.apply(out, e[0], e[1], e.getOrElse(2) { 0f }) }.getOrNull()
-                if (eb != null) { out.recycle(); out = eb }
+                if (eb != null) { if (eb !== out) out.recycle(); out = eb }
                 else handler.post { ui.onMessage("Eye radial blur could not run on this photo") }
             }
         }

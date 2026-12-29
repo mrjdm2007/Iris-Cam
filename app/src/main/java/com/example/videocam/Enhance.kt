@@ -8,7 +8,8 @@ object Enhance {
     const val OFF = 0
     const val AUTO = 1
     const val AI = 2
-    val NAMES = listOf("Off", "Auto Enhance", "AI Enhance")
+    const val RICH = 3
+    val NAMES = listOf("Off", "Auto Enhance", "AI Enhance", "Rich Colour")
 
     private var model: EnhanceCore.Model? = null
 
@@ -33,9 +34,10 @@ object Enhance {
     }
 
     /** Returns [src] itself when there is nothing to do. */
-    fun apply(ctx: Context, src: Bitmap, mode: Int, strength: Int, tune: IntArray): Bitmap {
+    fun apply(ctx: Context, src: Bitmap, mode: Int, strength: Int, tune: IntArray, iso: Int = 100): Bitmap {
         if (mode == OFF || strength <= 0) return src
-        val floats = if (mode == AI) model(ctx).lut(thumb(src, EnhanceCore.AI_SIDE)) else EnhanceCore.autoLut(thumb(src, 128), tune[0] / 50f, tune[1] / 50f, tune[2] / 50f, tune[3] / 50f)
-        return CineLut.applyBitmap(src, CineLut.Data(EnhanceCore.N, floats, pure = true), strength)
+        val t = FloatArray(4) { tune[it] / 50f }
+        val floats = if (mode == RICH) EnhanceCore.richLut(thumb(src, 128), iso, t[0], t[1], t[2], t[3]) else if (mode == AI) model(ctx).lut(thumb(src, EnhanceCore.AI_SIDE)) else EnhanceCore.autoLut(thumb(src, 128), tune[0] / 50f, tune[1] / 50f, tune[2] / 50f, tune[3] / 50f)
+        return CineLut.applyBitmap(src, CineLut.Data(EnhanceCore.N, floats, pure = true), if (mode == RICH) (strength * 100 / 70).coerceAtMost(100) else strength)
     }
 }
