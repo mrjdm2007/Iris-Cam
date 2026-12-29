@@ -1,0 +1,1 @@
+enhance_3dlut.bin: weights of Image-Adaptive-3DLUT (HuiZeng/Image-Adaptive-3DLUT, sRGB paired), converted to raw float32. Apache 2.0.
