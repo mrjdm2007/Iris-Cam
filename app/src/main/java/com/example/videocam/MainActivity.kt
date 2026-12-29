@@ -637,8 +637,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         cam.locationProvider = { currentLocation() }
         // The 1× physical main camera is the default. Migrate the previous logical
         // multi-camera default so the lens-cycle button starts on the real 1× lens.
-        if (cfg.cameraId.isBlank() || cfg.cameraId !in cam.cameraIds || cfg.cameraId == "5") {
-            val defaultCamera = cam.cameraIds.firstOrNull { it == "0" }
+        if (cfg.cameraId.isBlank() || cfg.cameraId !in cam.cameraIds || cfg.cameraId == LensStore.all) {
+            val defaultCamera = cam.cameraIds.firstOrNull { it == LensStore.main }
                 ?: cam.cameraIds.firstOrNull()
             if (defaultCamera != null) {
                 cfg.cameraId = defaultCamera
@@ -650,7 +650,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (cfg.scene == 3) cfg.scene = 0 // retire legacy multi-frame HDR setting
         // Apply the physical 1× default before advancing the schema version.
         if (cfg.ver < 1) {
-            if (cfg.cameraId.isBlank() && cam.cameraIds.contains("0")) cfg.cameraId = "0"
+            if (cfg.cameraId.isBlank() && cam.cameraIds.contains(LensStore.main)) cfg.cameraId = LensStore.main
             cfg.ver = 1
             store.save("last", cfg)
         }
@@ -725,14 +725,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     /** Fast Moving Objects on another lens: if 1/250 s would need more than ISO 2000, go to the main lens. */
     private fun fastLensGuard() {
-        val dim = cfg.mode == 1 && cfg.fastMovingObjects && cfg.cameraId != "0" && "0" in cam.cameraIds &&
+        val dim = cfg.mode == 1 && cfg.fastMovingObjects && cfg.cameraId != LensStore.main && LensStore.main in cam.cameraIds &&
             cam.liveIso.toDouble() * cam.liveExpNs / 4_000_000.0 > 2000.0
         val now = SystemClock.elapsedRealtime()
         if (!dim) highIsoSince = 0L
         else if (highIsoSince == 0L) highIsoSince = now
         else if (now - highIsoSince > 1500L && !cam.recording && !cam.busy && cam.jobs == 0) {
             highIsoSince = 0L
-            switchLens("0")
+            switchLens(LensStore.main)
             toast("Low light: switched to the main lens")
         }
     }
@@ -1342,7 +1342,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {}
             })
         }, LinearLayout.LayoutParams(MATCH, WRAP))
-        val lensId = if (cfg.cameraId == "5") activeCalibrationLensId ?: "5" else cfg.cameraId
+        val lensId = if (cfg.cameraId == LensStore.all) activeCalibrationLensId ?: LensStore.all else cfg.cameraId
         val lensName = runCatching { cam.cameraLabel(lensId) }.getOrDefault(lensId)
         box.addView(TextView(this).apply {
             text = "RGB · $lensName"
@@ -2276,7 +2276,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         rIso = readout("ISO") { if (manualExposureActive()) pickIso() else toast("Switch to MANUAL to edit ISO") }
         rShutter = readout("SHUTTER") { if (manualExposureActive()) pickShutter() else toast("Switch to MANUAL to edit shutter speed") }
         rEv = readout("EV") { pickEv() }
-        rAe = readout("AE LOCK") { cam.toggleAeLock() }
+        rAe = readout("AE LOCK") { toast("Use the lock button beside the exposure slider") }
         rWb = readout("WB") { if (WbStore.active(this, cfg.cameraId)) { if (idle()) showCalibration() } else cam.toggleAwbLock() }
         rWb.box.setOnLongClickListener { if (idle()) showCalibration(); true } // quick way to white balance
         exposureControlsChip = chip("•••") { toggleExposureControls() }
@@ -4053,13 +4053,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun videoImageItems(): List<Pair<String, () -> Unit>> = listOf(
         videoSaturationItem(),
-        "Video enhance: ${listOf("Off", "Auto Enhance", "Rich Colour")[cfg.videoEnhance]}" to {
-            if (idle()) choose("Video enhance", listOf("Off", "Auto Enhance", "Rich Colour")) {
-                cfg.videoEnhance = it
-                if (it > 0 && (cfg.filterId > 0 || cfg.logId > 0) && !(cam.portraitVideoActive() && !cam.portraitLooksAllowed())) toast("Turn off the look and LOG to see video enhance")
-                streamChanged()
-            }
-        },
         meteringItem(),
         sensorOutputItem(),
         sensorSettingsItem(),
@@ -4172,7 +4165,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     /** Save the active RGB trim under the currently selected camera ID. */
     private fun saveActiveLensRgb() {
-        val lensId = if (cfg.cameraId == "5") activeCalibrationLensId ?: "5" else cfg.cameraId
+        val lensId = if (cfg.cameraId == LensStore.all) activeCalibrationLensId ?: LensStore.all else cfg.cameraId
         if (lensId.isBlank()) return
         cfg.rgbByLens[lensId] = "${cfg.rgbRed.coerceIn(0, 200)},${cfg.rgbGreen.coerceIn(0, 200)},${cfg.rgbBlue.coerceIn(0, 200)}"
     }
@@ -4195,7 +4188,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun showRgbSliders() {
         if (!idle()) return
-        val lensId = if (cfg.cameraId == "5") activeCalibrationLensId ?: "5" else cfg.cameraId
+        val lensId = if (cfg.cameraId == LensStore.all) activeCalibrationLensId ?: LensStore.all else cfg.cameraId
         val lensName = runCatching { cam.cameraLabel(lensId) }.getOrDefault(lensId)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -4538,6 +4531,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun showSettings() {
         Menu.show(this, "Settings", listOf(
+            Menu.Section("Lenses", listOf("Lens names and IDs")),
             Menu.Section("Capture", listOf("Flash brightness", "Double exposure opacity", "Double exposure blend", "JPEG quality", "Highlight-weighted", "ZSL", "Autofocus", "2x method", "Anti-flicker")),
             Menu.Section("Image processing", listOf("Ultra HDR gain map", "Edge enhancement", "Contrast by lens", "Chromatic", "Skin-tone", "Portrait photo model", "Auto LUT")),
             Menu.Section("Screen and controls", listOf("Appearance", "App UI", "Photo preview", "Video preview", "1.4x button", "Histogram", "Load readout", "Haptic")),
@@ -4545,7 +4539,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             Menu.Section("About", listOf("Check for updates", "Privacy policy", "Credits")),
             Menu.Section("Reset", listOf("Reset video", "Reset photo", "Reset everything"))
         ), fullScreen = true, searchable = true, closesMenu = { it.startsWith("App UI") || it.startsWith("Appearance") }) {
-            settingsItems() + listOf<Pair<String, () -> Unit>>(
+            settingsItems().filter { cfg.mode == 1 || !it.first.startsWith("Colour enhance") } + listOf<Pair<String, () -> Unit>>(
+                "Lens names and IDs…" to { if (idle()) LensManagerDialog.show(this) { old, new -> onLensesChanged(old, new) } },
                 "Ultra HDR gain map: ${if (cam.gainMapOn) "On" else "Off"}" to {
                     if (idle()) {
                         val on = !cam.gainMapOn
@@ -4582,7 +4577,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun showCalibration() {
-        val lenses = cam.cameraIds.filter { it != "5" }.ifEmpty { cam.cameraIds }
+        val lenses = cam.cameraIds.filter { it != LensStore.all }.ifEmpty { cam.cameraIds }
         startActivity(Intent(this, WhiteBalanceActivity::class.java).putExtra("lenses", lenses.toTypedArray()))
     }
 
@@ -5016,21 +5011,21 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun lensIdForLabel(label: String): String = when (label) {
-        "1×" -> "0"
-        "2.7×" -> "3"
-        "0.7×" -> "2"
+        "1×" -> LensStore.main
+        "2.7×" -> LensStore.tele
+        "0.7×" -> LensStore.wide
         else -> ""
     }
 
     private fun currentLensLabel(): String = when (cfg.cameraId) {
-        "3" -> "2.7×"
-        "2" -> "0.7×"
+        LensStore.tele -> "2.7×"
+        LensStore.wide -> "0.7×"
         else -> "1×"
     }
 
     /** Cycle 1× main → 0.7× ultrawide → 2.7× telephoto, skipping unavailable IDs. */
     private fun cyclePhysicalLens() {
-        val order = listOf("0", "2", "3").filter { it in cam.cameraIds }
+        val order = listOf(LensStore.main, LensStore.wide, LensStore.tele).filter { it in cam.cameraIds }
         if (order.isEmpty()) {
             toast("No supported rear lenses are available")
             return
@@ -5044,7 +5039,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (!::lensSelectorChip.isInitialized) return
         // This control is exclusively for the three physical rear lenses.
         // Hide it while the selfie or logical multi-camera is selected.
-        val isCycleLens = cfg.cameraId == "0" || cfg.cameraId == "2" || cfg.cameraId == "3"
+        val isCycleLens = cfg.cameraId == LensStore.main || cfg.cameraId == LensStore.wide || cfg.cameraId == LensStore.tele
         lensSelectorChip.visibility = if (isCycleLens) View.VISIBLE else View.GONE
         if (!isCycleLens) return
         lensSelectorChip.text = currentLensLabel()
@@ -5066,7 +5061,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun applyLens(id: String) {
         saveActiveLensRgb()
         cfg.cameraId = id
-        activeCalibrationLensId = if (id == "5") null else id
+        activeCalibrationLensId = if (id == LensStore.all) null else id
         loadLensRgb(cfg.cameraId)
         cfg.photoW = 0
         cfg.photoH = 0
@@ -5398,11 +5393,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 addView(Ui.text(this@MainActivity, about[i], 12f, Ui.MUTED).apply { setPadding(0, dp(2), 0, 0) })
                 setOnClickListener {
                     cfg.enhanceMode = i
-                    val video = when (i) { Enhance.OFF -> 0; Enhance.RICH -> 2; else -> 1 }
-                    val changed = video != cfg.videoEnhance
-                    cfg.videoEnhance = video
                     paint()
-                    if (changed && cfg.mode == 0 && idle()) streamChanged()
                 }
             }
             Ui.pressFx(card)
@@ -5430,7 +5421,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         fill()
         box.addView(controls)
-        box.addView(settingNote("Applies to saved photos, and to video (preview and recording) when no look or LOG is on. AI Enhance uses Auto Enhance for video."))
+        box.addView(settingNote("Applies to saved photos only."))
         paint()
         showSettingDialog("Colour enhance", box)
     }
@@ -5669,6 +5660,17 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
+    /** Re-reads the lens list; if the lens in use had its ID changed, moves to the new one. */
+    private fun onLensesChanged(old: String?, new: String?) {
+        cam.refreshLenses()
+        val target = when {
+            old != null && new != null && cfg.cameraId == old && new in cam.cameraIds -> new
+            cfg.cameraId !in cam.cameraIds -> cam.cameraIds.firstOrNull { it == LensStore.main } ?: cam.cameraIds.firstOrNull()
+            else -> null
+        }
+        if (target != null && target != cfg.cameraId) applyLens(target) else { refreshLensSelector(); refreshUi() }
+    }
+
     private fun pickLens() {
         if (!idle()) return
         val ids = cam.cameraIds
@@ -5676,7 +5678,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         choose("Lens", ids.map { cam.cameraLabel(it) }) {
             saveActiveLensRgb()
             cfg.cameraId = ids[it]
-            activeCalibrationLensId = if (cfg.cameraId == "5") null else cfg.cameraId
+            activeCalibrationLensId = if (cfg.cameraId == LensStore.all) null else cfg.cameraId
             loadLensRgb(cfg.cameraId)
             cfg.photoW = 0
             cfg.photoH = 0
@@ -6014,7 +6016,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                if (e.x < root.width / 2f) cam.toggleAeLock() else cam.toggleAwbLock()
+                // exposure is locked only by the lock button, never by a gesture
+                if (e.x >= root.width / 2f) cam.toggleAwbLock()
                 return true
             }
         })
@@ -6507,7 +6510,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 if (falseOn && !cam.recording) sampleFalseColor()
                 if (cfg.peak > 0) samplePeaking()
             }
-            if (afReady && !cam.analysisPaused) { sampleEyes(); smartFocus.tick(); cam.tickVideoEnhance() }
+            if (afReady && !cam.analysisPaused) { sampleEyes(); smartFocus.tick() }
             fastLensGuard()
             shotGuides.tick()
             if (!videoDefaultDone && cam.sizes.isNotEmpty()) {
@@ -6561,7 +6564,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             (::cam.isInitialized && (cam.superSteadyActive() || (cam.portraitVideoActive() && !cam.portraitLooksAllowed())))) 0 else cfg.logId
         // with a look showing, flat log is converted back first, so the look has normal contrast and colour
         val logUnderLook = if (ColourProfiles.isFlatLog(logShow) && lookId > 0) 0 else logShow
-        val calibrationLens = if (cfg.cameraId == "5") activeCalibrationLensId ?: "5" else cfg.cameraId
+        val calibrationLens = if (cfg.cameraId == LensStore.all) activeCalibrationLensId ?: LensStore.all else cfg.cameraId
         val contrast = if (cfg.mode == 1) {
             (cfg.photoContrastByLens[calibrationLens] ?: cfg.photoContrast).coerceIn(0, 100)
         } else {
@@ -6571,7 +6574,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (gl) {
             // The GPU preview draws the look itself (colour matrix + optional 3D LUT).
             val sat = if (cfg.mode == 0) cfg.videoSaturation / 100f else 1f
-            val glKey = listOf(lookId, intensity, cfg.rgbRed, cfg.rgbGreen, cfg.rgbBlue, contrast, cfg.mode, cam.lutFlat(), sat, cfg.exactPreview, logUnderLook, cfg.videoEnhance, cam.videoEnhanceOn()).hashCode()
+            val glKey = listOf(lookId, intensity, cfg.rgbRed, cfg.rgbGreen, cfg.rgbBlue, contrast, cfg.mode, cam.lutFlat(), sat, cfg.exactPreview, logUnderLook).hashCode()
             if (appliedPreviewGl && glKey == lastGlKey) return
             lastGlKey = glKey
             runCatching { tv.setLayerPaint(null) }
@@ -6587,11 +6590,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 if (logUnderLook > 0) CineLut.stack(logUnderLook, lookId, intensity / 100f,
                     if (lookId > 0) Look.videoFilterMatrix(lookId, intensity, 100, 100, 100) else null)
                 else if (lookId > 0) CineLut.get(lookId, cam.lutFlat())
-                else if (cam.videoEnhanceOn()) cam.videoEnhanceData else null
+                else null
             )
             g.filmGrain = if (lookId > 0) FilmFx.grain(lookId) else 0f
             g.filmArt = if (lookId > 0 && cfg.mode == 0) FilmFx.artifacts(lookId) else 0f
-            g.lutStrength = if (logUnderLook > 0 || (lookId == 0 && cam.videoEnhanceOn())) 1f else intensity.coerceIn(0, 100) / 100f
+            g.lutStrength = if (logUnderLook > 0) 1f else intensity.coerceIn(0, 100) / 100f
             appliedPreviewGl = true
             appliedPreviewFilterId = Int.MIN_VALUE
             return
@@ -6887,7 +6890,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     override fun onActivePhysicalLensChanged(id: String) {
-        if (cfg.cameraId != "5" || id == activeCalibrationLensId) return
+        if (cfg.cameraId != LensStore.all || id == activeCalibrationLensId) return
         activeCalibrationLensId = id
         loadLensRgb(id)
         cfgDirty = true

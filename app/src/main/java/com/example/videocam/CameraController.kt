@@ -193,13 +193,25 @@ class CameraController(
     /** Camera facts never change, so they are read once: faster, and later lookups can't fail. */
     private fun charsOf(id: String): CameraCharacteristics = charsCache[id] ?: manager.getCameraCharacteristics(id).also { charsCache[id] = it }
 
-    val cameraIds: List<String> = try {
-        (manager.cameraIdList.toList() + listOf("0", "1", "2", "3", "5")).distinct()
+    var cameraIds: List<String> = findCameraIds()
+        private set
+
+    private fun findCameraIds(): List<String> = try {
+        LensStore.load(ctx)
+        (manager.cameraIdList.toList() + listOf("0", "1", "2", "3", "5") + LensStore.allIds()).distinct()
             .filter { usable(it) }
             .sortedWith(compareBy({ lensRank(it) }, { it }))
     } catch (e: Exception) {
         emptyList()
     }
+
+    /** Call after the user adds, edits or resets lens IDs. */
+    fun refreshLenses() {
+        cameraIds = findCameraIds()
+    }
+
+    /** True if this phone can actually open a camera with this ID. */
+    fun lensAvailable(id: String): Boolean = usable(id)
 
     private lateinit var chars: CameraCharacteristics
     private var map: StreamConfigurationMap? = null
@@ -448,10 +460,10 @@ class CameraController(
     }
 
     private fun lensRank(id: String): Int = when (id) {
-        "0" -> 0
-        "2" -> 1
-        "3" -> 2
-        "5" -> 3
+        LensStore.main -> 0
+        LensStore.wide -> 1
+        LensStore.tele -> 2
+        LensStore.all -> 3
         else -> if (isFront(id)) 9 else 4
     }
 
@@ -490,11 +502,12 @@ class CameraController(
     }.getOrDefault(false)
 
     fun cameraLabel(id: String): String {
+        LensStore.customName(id)?.let { return "$it (ID $id)" }
         when (id) {
-            "0" -> return "Main 1x (ID 0)"
-            "2" -> return "Wide 0.7x (ID 2)"
-            "3" -> return "Tele 2.7x (ID 3)"
-            "5" -> return "All lenses, auto switch (ID 5)"
+            LensStore.main -> return "Main 1x (ID $id)"
+            LensStore.wide -> return "Wide 0.7x (ID $id)"
+            LensStore.tele -> return "Tele 2.7x (ID $id)"
+            LensStore.all -> return "All lenses, auto switch (ID $id)"
         }
         val c = charsOf(id)
         val side = if (isFront(id)) "Front" else "Back"
@@ -594,7 +607,7 @@ class CameraController(
         val l = mutableListOf<Int>()
         // 60 fps is exposed only on the primary rear camera and the selfie camera.
         // Auxiliary wide/telephoto cameras and the all-lenses logical switch stay capped at 30.
-        val allow60 = cfg.cameraId == "0" || isFrontCamera(cfg.cameraId)
+        val allow60 = cfg.cameraId == LensStore.main || isFrontCamera(cfg.cameraId)
         for (f in listOf(24, 25, 30, 60)) {
             if ((f != 60 || allow60) && ranges.any { it.upper == f }) l.add(f)
         }
@@ -674,10 +687,10 @@ class CameraController(
         listOf(0.5f, 1f, 2f, 3f, 5f, 7f, 10f).filter { it <= zoomHi() + 0.01f && it >= zoomRange.lower - 0.01f && it <= zoomRange.upper + 0.01f }
 
     /** Highest zoom offered in the app: 10x on the all-lenses camera (ID 5), 7x elsewhere. */
-    fun zoomHi(): Float = max(zoomRange.lower, min(zoomRange.upper, if (cfg.cameraId == "5") 10f else 7f))
+    fun zoomHi(): Float = max(zoomRange.lower, min(zoomRange.upper, if (cfg.cameraId == LensStore.all) 10f else 7f))
 
     /** Lowest zoom the app offers on the slider (ID 5 can start at 0.5x when the camera reports it). */
-    fun zoomLo(): Float = if (cfg.cameraId == "5") zoomRange.lower.coerceIn(0.5f, 1f) else 1f
+    fun zoomLo(): Float = if (cfg.cameraId == LensStore.all) zoomRange.lower.coerceIn(0.5f, 1f) else 1f
 
     /** Cinematic shape actually being recorded (0 = the camera's own 16:9). Landscape, normal-speed video only. */
     fun effRatio(): Int {
@@ -832,7 +845,7 @@ class CameraController(
             ui.onMessage("No usable camera found")
             return
         }
-        if (cfg.cameraId !in cameraIds) cfg.cameraId = cameraIds.firstOrNull { it == "0" } ?: cameraIds.first()
+        if (cfg.cameraId !in cameraIds) cfg.cameraId = cameraIds.firstOrNull { it == LensStore.main } ?: cameraIds.first()
         try {
             loadChars(cfg.cameraId)
             val mine = openGen
@@ -1003,7 +1016,7 @@ class CameraController(
                 ui.onMessage("Portrait video at this size/frame rate: stabilization and noise reduction are switched off.")
             }
             val useGlRenderer = ToneFx.hlc > 0f || cropIt || superSteadyActive() || (cfg.gentleExposure && !cfg.manualExposure) || fId > 0 || logV > 0 || Perf.evGain != 1f || cfg.portrait || rgbActive || videoContrast > 0 ||
-                renderedOut || pvEligible || satOn || videoEnhanceOn()
+                renderedOut || pvEligible || satOn
             // outSize() already returns swapped dimensions for gyro-selected portrait mode.
             // Keep the GL input in sensor landscape dimensions and the encoder target portrait.
             val portraitOutput = cfg.portrait && !cropIt
@@ -1085,10 +1098,10 @@ class CameraController(
                     lut = if (logV > 0) CineLut.stack(logV, fId, CineLut.strength(fId, cfg.filterIntensity) / 100f,
                         if (fId > 0) Look.videoFilterMatrix(fId, cfg.filterIntensity, 100, 100, 100) else null)
                     else if (fId > 0) CineLut.get(fId, lutFlat())
-                    else if (videoEnhanceOn()) videoEnhanceData ?: identityLut() else null,
+                    else null,
                     filmGrain = FilmFx.grain(fId),
                     filmArt = FilmFx.artifacts(fId),
-                    lutStrength = if (logV > 0 || videoEnhanceOn()) 1f else if (adaptiveLutOn()) lutStrengthNow else CineLut.strength(fId, cfg.filterIntensity) / 100f,
+                    lutStrength = if (logV > 0) 1f else if (adaptiveLutOn()) lutStrengthNow else CineLut.strength(fId, cfg.filterIntensity) / 100f,
                     // Blur radius is fixed at the 12% maximum; the live strength (0..1 of that) follows the focus
                     // slider, lens and face count (see tickPortraitRamp).
                     portraitBlur = if (pvEligible) portraitMaxPct() / 100f else 0f,
@@ -1631,8 +1644,8 @@ class CameraController(
             val evNow = if (cfg.gentleExposure) ramp(rampEv, evTarget.toDouble()).roundToInt().coerceIn(evRange.lower, evRange.upper) else evTarget
             b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, evNow)
             applyMetering(b)
-            // Once recording starts, exposure is held; it only moves when the exposure slider (EV) is moved.
-            if ((aeLock && aeLockAvail) || recordingAeLock(evTarget)) b.set(CaptureRequest.CONTROL_AE_LOCK, true)
+            // Auto exposure stays live while recording; only the user's exposure lock button holds it.
+            if (aeLock && aeLockAvail) b.set(CaptureRequest.CONTROL_AE_LOCK, true)
         }
         // White balance is fixed for the whole clip once recording has started
         if ((awbLock || recAwbHold) && awbLockAvail) b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
@@ -1703,100 +1716,6 @@ class CameraController(
     private var lutTickMs = 0L
     val sceneIsOutdoor: Boolean get() = sceneOutdoor
 
-    // ---- video enhance: the photo colour options, followed live ----
-    private val enhanceWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-        Thread(r, "video-enhance").apply { priority = Thread.MIN_PRIORITY } // never competes with the encoder
-    }
-    private val videoLutSize = 17
-    private var enhanceSeen: IntArray? = null
-    private var enhanceKey = 0
-    @Volatile private var enhanceSettled = false
-    @Volatile private var enhanceBusy = false
-    private var enhanceAt = 0L
-    private var enhanceFloats: FloatArray? = null
-    private var enhanceFor = 0
-    @Volatile var videoEnhanceData: CineLut.Data? = null
-        private set
-
-    /** Video only (portrait video included), and only when no look, LOG or sensor output owns the colour. */
-    fun videoEnhanceOn(): Boolean = cfg.mode == 0 && cfg.videoEnhance > 0 && !cfg.sensorOutput && !cfg.videoTenBit &&
-        !highSpeed && ((cfg.filterId <= 0 && cfg.logId <= 0) || (portraitVideoActive() && !portraitLooksAllowed()))
-
-    /** Called from the UI ticker: analyses about once every 0.7 s and eases towards the new colour. */
-    fun tickVideoEnhance() {
-        val on = videoEnhanceOn()
-        grade.wantSample = on
-        if (!on) return
-        val px = grade.sample ?: return
-        val now = SystemClock.elapsedRealtime()
-        val hot = Build.VERSION.SDK_INT >= 29 &&
-            ctx.getSystemService(android.os.PowerManager::class.java).currentThermalStatus >= 2
-        if (enhanceBusy || now - enhanceAt < (if (hot) 1500L else 500L)) return
-        enhanceAt = now
-        enhanceBusy = true
-        val mode = cfg.videoEnhance
-        val strength = cfg.enhanceStrength
-        val t = floatArrayOf(cfg.enhanceShadows / 50f, cfg.enhanceContrast / 50f, cfg.enhanceColour / 50f, cfg.enhanceWarmth / 50f)
-        val iso = liveIso
-        // nothing to do while the scene and settings hold still and the colour has arrived
-        val key = listOf(mode, strength, t[0], t[1], t[2], t[3], iso / 400).hashCode()
-        val seen = enhanceSeen
-        if (enhanceSettled && key == enhanceKey && seen != null && seen.size == px.size) {
-            var diff = 0L
-            for (i in px.indices) diff += Math.abs(((px[i] shr 8) and 255) - ((seen[i] shr 8) and 255))
-            if (diff < px.size * 3L) { enhanceBusy = false; return }
-        }
-        enhanceSeen = px
-        enhanceKey = key
-        enhanceWorker.execute {
-            try {
-                val target = if (mode == 2) EnhanceCore.richLut(px, iso, t[0], t[1], t[2], t[3], videoLutSize)
-                    else EnhanceCore.autoLut(px, t[0], t[1], t[2], t[3], videoLutSize)
-                val k = if (mode == 2) (strength / 70f).coerceAtMost(1f) else strength / 100f
-                val n = videoLutSize
-                for (i in target.indices) {
-                    val node = i / 3
-                    val step = when (i % 3) { 0 -> node % n; 1 -> node / n % n; else -> node / (n * n) }
-                    val id = step / (n - 1f)
-                    target[i] = id + (target[i] - id) * k
-                }
-                val old = enhanceFloats?.takeIf { enhanceFor == mode }
-                var change = 1f
-                if (old != null) {
-                    change = 0f
-                    for (i in target.indices) {
-                        change = maxOf(change, Math.abs(target[i] - old[i]))
-                        target[i] = old[i] + (target[i] - old[i]) * 0.22f // eased, so it never flickers or pumps
-                    }
-                }
-                enhanceSettled = change <= 0.006f
-                if (!enhanceSettled) {
-                    enhanceFloats = target
-                    enhanceFor = mode
-                    val data = CineLut.Data(n, target, pure = true)
-                    videoEnhanceData = data
-                    if (videoEnhanceOn()) {
-                        grade.useLut(data)
-                        grade.lutStrength = 1f
-                        crop?.setLut(data)
-                    }
-                }
-            } catch (_: Throwable) {
-            } finally {
-                enhanceBusy = false
-            }
-        }
-    }
-
-    /** What the recorder starts with before the first analysis: no change. */
-    private fun identityLut(): CineLut.Data {
-        val n = videoLutSize
-        return CineLut.Data(n, FloatArray(n * n * n * 3) {
-            val node = it / 3
-            val step = when (it % 3) { 0 -> node % n; 1 -> node / n % n; else -> node / (n * n) }
-            step / (n - 1f)
-        }, pure = true)
-    }
 
     /** True when the current look is a LUT whose strength follows the scene. */
     fun adaptiveLutOn(): Boolean {
@@ -1982,8 +1901,7 @@ class CameraController(
         // 2) the scene got brighter or darker: follow it in one 2 s move (needs the preview statistics)
         if (grade.meanLuma < 0f || now - gaMeasureAt < 400L) return
         gaMeasureAt = now
-        val luma = grade.meanLuma
-        if (luma <= 0.02f) return
+        val luma = grade.meanLuma.coerceAtLeast(0.01f) // near black must still be able to brighten
         if (gaRefLuma < 0f) {
             gaRefLuma = luma
             return
@@ -2035,15 +1953,11 @@ class CameraController(
     private val rampNs = Ramp()
     private val rampIso = Ramp()
     private var rampTickPosted = false
-    private var evUnlockUntil = 0L
-    private var lastLockedEv = Int.MIN_VALUE
 
     private fun resetRamps() {
         rampEv.started = false
         rampNs.started = false
         rampIso.started = false
-        lastLockedEv = Int.MIN_VALUE
-        evUnlockUntil = 0L
     }
 
     private fun rampValue(r: Ramp, now: Long): Double {
@@ -2085,24 +1999,6 @@ class CameraController(
         return v
     }
 
-    /**
-     * Auto exposure is locked while recording so the picture does not pump. When the exposure slider is moved,
-     * the lock is lifted for a moment (3 s with Gentle Exposure Shift) so the new exposure is reached, then held again.
-     */
-    private fun recordingAeLock(evTarget: Int): Boolean {
-        if (!recording || cfg.manualExposure || !aeLockAvail || highSpeed) return false
-        val now = SystemClock.elapsedRealtime()
-        if (lastLockedEv == Int.MIN_VALUE) {
-            lastLockedEv = evTarget
-        } else if (evTarget != lastLockedEv) {
-            lastLockedEv = evTarget
-            val hold = if (cfg.gentleExposure) 3300L else 1000L
-            evUnlockUntil = now + hold
-            handler.postDelayed({ if (recording && !released) updateRepeating() }, hold + 60L)
-        }
-        return now >= evUnlockUntil
-    }
-
     private val resultCb = object : CameraCaptureSession.CaptureCallback() {
         private var last = 0L
 
@@ -2114,7 +2010,7 @@ class CameraController(
             lastResult = res
             res.get(CaptureResult.SENSOR_TIMESTAMP)?.let { trackSensorDrops(it) }
             if ((cfg.metering == 3)) {
-                if (!recording && !cfg.manualExposure) adjustHighlights() // exposure is held while recording
+                if (!cfg.manualExposure && !aeLock) adjustHighlights()
             } else if (highlightOffset != 0) {
                 highlightOffset = 0
                 handler.post { updateRepeating() }
@@ -2139,7 +2035,7 @@ class CameraController(
             }
             grade.wantClipStats = (cfg.metering == 3) || gaOn
             tickPortraitRamp()
-            if (cfg.cameraId == "5" && Build.VERSION.SDK_INT >= 28) {
+            if (cfg.cameraId == LensStore.all && Build.VERSION.SDK_INT >= 28) {
                 val physicalId = res.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
                 if (!physicalId.isNullOrBlank() && physicalId != activePhysicalLensId && physicalId in cameraIds) {
                     activePhysicalLensId = physicalId
@@ -2184,14 +2080,14 @@ class CameraController(
     private fun smartTargetPct(): Float {
         if (faceCountNow() > 2) return 0f
         if (isFrontCamera(cfg.cameraId)) return 11f
-        if (isUltrawideActive() && cfg.cameraId != "5") return 0f
+        if (isUltrawideActive() && cfg.cameraId != LensStore.all) return 0f
         val f = portraitFraction() ?: return 0f
         val p = 1f - f
         if (p < 0.50f || p > 0.90f) return 0f
         var pct = 25f * ((0.90f - p) / 0.40f).coerceIn(0f, 1f)
         pct = min(pct, if (isTeleActive()) 16.7f else 25f)
         // ID 5: 0% at 0.5x, easing into the normal behaviour by 1x
-        if (cfg.cameraId == "5") pct *= ((zoom - 0.5f) / 0.5f).coerceIn(0f, 1f)
+        if (cfg.cameraId == LensStore.all) pct *= ((zoom - 0.5f) / 0.5f).coerceIn(0f, 1f)
         return pct
     }
 
@@ -2563,14 +2459,14 @@ class CameraController(
 
     /** The 0.5x ultrawide is in use (ID 2, or the all-lenses camera when its ultrawide is the active lens). */
     fun isUltrawideActive(): Boolean = when (cfg.cameraId) {
-        "2" -> true
-        "5" -> activePhysicalLensId == "2" || (activePhysicalLensId == null && zoom < 0.95f)
+        LensStore.wide -> true
+        LensStore.all -> activePhysicalLensId == LensStore.wide || (activePhysicalLensId == null && zoom < 0.95f)
         else -> false
     }
 
     private fun isTeleActive(): Boolean = when (cfg.cameraId) {
-        "3" -> true
-        "5" -> activePhysicalLensId == "3"
+        LensStore.tele -> true
+        LensStore.all -> activePhysicalLensId == LensStore.tele
         else -> false
     }
 
@@ -3435,7 +3331,7 @@ class CameraController(
                 }
                 reqs.add(b.build())
             }
-            val shotCalibrationLens = if (cfg.cameraId == "5") activePhysicalLensId ?: "5" else cfg.cameraId
+            val shotCalibrationLens = if (cfg.cameraId == LensStore.all) activePhysicalLensId ?: LensStore.all else cfg.cameraId
             val shotRgb = cfg.rgbByLens[shotCalibrationLens]?.split(',')?.mapNotNull { it.trim().toIntOrNull() }
             val shotRed = shotRgb?.getOrNull(0)?.coerceIn(0, 200) ?: cfg.rgbRed
             val shotGreen = shotRgb?.getOrNull(1)?.coerceIn(0, 200) ?: cfg.rgbGreen
@@ -4551,8 +4447,6 @@ class CameraController(
             recStartMs = SystemClock.elapsedRealtime()
             dropsInClip = 0
             lastSensorTs = 0L
-            lastLockedEv = Int.MIN_VALUE
-            evUnlockUntil = 0L
             recAwbHold = true // white balance stays where it is for the whole clip
             gaStart()
             updateRepeating() // switches on the recording exposure lock for the current exposure

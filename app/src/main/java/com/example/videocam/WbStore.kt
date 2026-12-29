@@ -15,7 +15,7 @@ object WbStore {
 
     /** The all-lenses camera (5) borrows the main lens's calibration. */
     private fun key(c: Context, id: String): String? =
-        if (prefs(c).contains("g_$id")) id else if (id == "5" && prefs(c).contains("g_0")) "0" else null
+        if (prefs(c).contains("g_$id")) id else if (LensStore.load(c).let { id == LensStore.all } && prefs(c).contains("g_${LensStore.main}")) LensStore.main else null
 
     fun active(c: Context, id: String) = !auto(c) && key(c, id) != null
 

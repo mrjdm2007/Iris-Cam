@@ -19,6 +19,7 @@ class WhiteBalanceActivity : Activity() {
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
+        LensStore.load(this)
         lenses = intent.getStringArrayExtra("lenses") ?: emptyArray()
     }
 
@@ -128,7 +129,7 @@ class WhiteBalanceActivity : Activity() {
                 (c.getSystemService(Context.CAMERA_SERVICE) as CameraManager).getCameraCharacteristics(id)
                     .get(CameraCharacteristics.LENS_FACING) == CameraMetadata.LENS_FACING_FRONT
             }.getOrDefault(false)
-            return when { front -> "Front camera"; id == "0" -> "Main lens"; id == "2" -> "Ultra-wide lens"; id == "3" -> "Telephoto lens"; else -> "Lens $id" }
+            return when { front -> "Front camera"; LensStore.customName(id) != null -> LensStore.customName(id)!!; id == LensStore.main -> "Main lens"; id == LensStore.wide -> "Ultra-wide lens"; id == LensStore.tele -> "Telephoto lens"; else -> "Lens $id" }
         }
     }
 }
