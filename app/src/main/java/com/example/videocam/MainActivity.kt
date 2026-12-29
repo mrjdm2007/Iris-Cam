@@ -4907,8 +4907,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 val r = cam.isoRange
                 expSlider.configure(
                     r.lower.toFloat(), r.upper.toFloat(), true,
-                    listOf(100f, 200f, 400f, 800f, 1600f, 3200f)
-                ) { "${it.toInt()}" }
+                    listOf(100f, 200f, 400f, 800f, 1600f, 3200f, 6400f, 12800f)
+                ) { if (it >= 1000f) "${(it / 100).toInt() / 10f}".removeSuffix(".0") + "k" else "${it.toInt()}" }
             } else {
                 expSlider.configureWheel(-8f, 8f) // spinning wheel, -8 to +8 EV
             }
@@ -5244,63 +5244,122 @@ class MainActivity : Activity(), CameraController.Callbacks {
         toast(if (cfg.photoFormat == 1) "RAW (DNG)" else "JPEG")
     }
 
-    private fun showEnhanceDialog() {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(8), dp(24), dp(4)) }
-        fun note(t: String) = TextView(this).apply { text = t; setTextColor(Ui.BODY); textSize = 12f }
-        val group = android.widget.RadioGroup(this)
-        Enhance.NAMES.forEachIndexed { i, name ->
-            group.addView(android.widget.RadioButton(this).apply { id = 100 + i; text = name; setTextColor(Ui.BODY) })
+    private fun settingBox() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(4)) }
+
+    private fun settingNote(t: String) = Ui.text(this, t, 12f, Ui.MUTED, lineSpacing = 1.2f).apply { setPadding(dp(2), dp(8), dp(2), 0) }
+
+    /** Title on the left, live value on the right, themed slider below. */
+    private fun settingSlider(title: String, lo: Int, hi: Int, value: Int, show: (Int) -> String, changed: (Int) -> Unit): LinearLayout {
+        val number = Ui.text(this, show(value), 13f, Ui.ACCENT, bold = true)
+        val head = LinearLayout(this).apply {
+            addView(Ui.text(this@MainActivity, title, 13f, Ui.TEXT), LinearLayout.LayoutParams(0, WRAP, 1f))
+            addView(number)
         }
-        group.check(100 + cfg.enhanceMode.coerceIn(0, 2))
-        group.setOnCheckedChangeListener { _, id -> cfg.enhanceMode = (id - 100).coerceIn(0, 2) }
-        box.addView(group)
-        val label = note("Strength: ${cfg.enhanceStrength}%")
-        box.addView(label)
-        box.addView(SeekBar(this).apply {
-            max = 90
-            progress = cfg.enhanceStrength - 10
+        val bar = SeekBar(this).apply {
+            max = hi - lo
+            progress = value - lo
+            val tint = android.content.res.ColorStateList.valueOf(Ui.ACCENT)
+            progressTintList = tint
+            thumbTintList = tint
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
-                    cfg.enhanceStrength = value + 10
-                    label.text = "Strength: ${cfg.enhanceStrength}%"
+                override fun onProgressChanged(b: SeekBar?, v: Int, fromUser: Boolean) {
+                    number.text = show(v + lo)
+                    if (fromUser) changed(v + lo)
                 }
-                override fun onStartTrackingTouch(bar: SeekBar?) {}
-                override fun onStopTrackingTouch(bar: SeekBar?) {}
+                override fun onStartTrackingTouch(b: SeekBar?) {}
+                override fun onStopTrackingTouch(b: SeekBar?) {}
             })
-        }, LinearLayout.LayoutParams(MATCH, WRAP))
-        box.addView(note("Auto adjusts levels, shadows, white balance and vibrance. AI uses a small on-device model. Both change the saved photo only, not the preview or video."))
-        MaterialAlertDialogBuilder(this).setTitle("Colour enhance").setView(box).setPositiveButton("Done", null)
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(2), dp(12), dp(2), 0)
+            addView(head)
+            addView(bar, LinearLayout.LayoutParams(MATCH, dp(36)))
+        }
+    }
+
+    private fun showSettingDialog(title: String, box: LinearLayout) {
+        val scroll = android.widget.ScrollView(this).apply { addView(box) }
+        MaterialAlertDialogBuilder(this).setTitle(title).setView(scroll).setPositiveButton("Done", null)
             .setOnDismissListener { cfgDirty = true; store.save("last", cfg); refreshUi() }
             .show().also { Ui.sheet(it) }
     }
 
+    private fun showEnhanceDialog() {
+        val box = settingBox()
+        val about = listOf("Photos are saved as captured", "Levels, shadows, white balance and vibrance", "On-device model picks the colour grade")
+        val cards = ArrayList<LinearLayout>()
+        val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val fine = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun paint() {
+            cards.forEachIndexed { i, card ->
+                val on = i == cfg.enhanceMode
+                card.background = Ui.surface(this, Ui.TILE, 18f, if (on) Ui.ACCENT else Ui.STROKE)
+                (card.getChildAt(0) as TextView).setTextColor(if (on) Ui.ACCENT else Ui.TEXT)
+                card.isSelected = on
+            }
+            controls.visibility = if (cfg.enhanceMode == Enhance.OFF) View.GONE else View.VISIBLE
+            fine.visibility = if (cfg.enhanceMode == Enhance.AUTO) View.VISIBLE else View.GONE
+        }
+        Enhance.NAMES.forEachIndexed { i, name ->
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                addView(Ui.text(this@MainActivity, name, 15f, Ui.TEXT, bold = true))
+                addView(Ui.text(this@MainActivity, about[i], 12f, Ui.MUTED).apply { setPadding(0, dp(2), 0, 0) })
+                setOnClickListener { cfg.enhanceMode = i; paint() }
+            }
+            Ui.pressFx(card)
+            cards.add(card)
+            box.addView(card, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+        }
+        fun tune(title: String, value: Int, set: (Int) -> Unit) =
+            settingSlider(title, -50, 50, value, { if (it > 0) "+$it" else "$it" }, set)
+        fun fill() {
+            controls.removeAllViews()
+            fine.removeAllViews()
+            controls.addView(settingSlider("Strength", 10, 100, cfg.enhanceStrength, { "$it%" }) { cfg.enhanceStrength = it })
+            fine.addView(tune("Shadows", cfg.enhanceShadows) { cfg.enhanceShadows = it })
+            fine.addView(tune("Contrast", cfg.enhanceContrast) { cfg.enhanceContrast = it })
+            fine.addView(tune("Colour", cfg.enhanceColour) { cfg.enhanceColour = it })
+            fine.addView(tune("Warmth", cfg.enhanceWarmth) { cfg.enhanceWarmth = it })
+            fine.addView(Ui.text(this, "Reset adjustments", 13f, Ui.ACCENT, bold = true).apply {
+                setPadding(dp(2), dp(12), dp(2), dp(4))
+                setOnClickListener {
+                    cfg.enhanceShadows = 0; cfg.enhanceContrast = 0; cfg.enhanceColour = 0; cfg.enhanceWarmth = 0
+                    fill()
+                }
+            })
+            controls.addView(fine)
+        }
+        fill()
+        box.addView(controls)
+        box.addView(settingNote("Applies to saved photos, not the preview or video."))
+        paint()
+        showSettingDialog("Colour enhance", box)
+    }
+
     /** Slider: Off, then 16 to 36 MP in steps of 4. */
     private fun showUpscaleDialog() {
-        fun name(step: Int) = if (step == 0) "Off" else "${12 + step * 4} MP"
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(12), dp(24), dp(4)) }
-        val start = if (cfg.upscale) ((cfg.upscaleMp - 12) / 4).coerceIn(1, 6) else 0
-        val label = TextView(this).apply { text = name(start); setTextColor(Ui.BODY); textSize = 16f }
-        box.addView(label)
-        box.addView(SeekBar(this).apply {
-            max = 6
-            progress = start
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
-                    label.text = name(value)
-                    cfg.upscale = value > 0
-                    if (value > 0) cfg.upscaleMp = 12 + value * 4
-                }
-                override fun onStartTrackingTouch(bar: SeekBar?) {}
-                override fun onStopTrackingTouch(bar: SeekBar?) {}
-            })
-        }, LinearLayout.LayoutParams(MATCH, WRAP))
-        box.addView(TextView(this).apply {
-            text = "Higher values make bigger files and save more slowly. It enlarges and sharpens; it cannot add real detail."
-            setTextColor(Ui.BODY); textSize = 12f
+        val box = settingBox()
+        val big = Ui.text(this, "", 30f, Ui.TEXT, bold = true)
+        val size = Ui.text(this, "", 12f, Ui.MUTED)
+        fun step() = if (cfg.upscale) ((cfg.upscaleMp - 12) / 4).coerceIn(1, 6) else 0
+        fun paint() {
+            big.text = if (cfg.upscale) "${cfg.upscaleMp} MP" else "Off"
+            val wide = Math.sqrt(cfg.upscaleMp * 1e6 * 4 / 3).toInt()
+            size.text = if (cfg.upscale) "About $wide × ${wide * 3 / 4} at 4:3" else "Photos keep their captured size"
+        }
+        box.addView(big)
+        box.addView(size)
+        box.addView(settingSlider("Output size", 0, 6, step(), { if (it == 0) "Off" else "${12 + it * 4} MP" }) {
+            cfg.upscale = it > 0
+            if (it > 0) cfg.upscaleMp = 12 + it * 4
+            paint()
         })
-        MaterialAlertDialogBuilder(this).setTitle("Upscale photos").setView(box).setPositiveButton("Done", null)
-            .setOnDismissListener { cfgDirty = true; store.save("last", cfg); refreshUi() }
-            .show().also { Ui.sheet(it) }
+        box.addView(settingNote("Bigger sizes make larger files and save more slowly. Upscaling sharpens edges; it cannot add real detail."))
+        paint()
+        showSettingDialog("Upscale photos", box)
     }
 
     private fun pickFileType() {

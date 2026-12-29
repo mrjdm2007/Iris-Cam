@@ -159,6 +159,7 @@ class CameraController(
         var upscaleMp = 24
         var enhanceMode = 0
         var enhanceStrength = 70
+        var enhanceTune = IntArray(4) // shadows, contrast, colour, warmth
         /** Index of the 0 EV (reference) frame in [jpegs]. */
         var hdrRef: Int = 1
         var id: Int = 0 // processing-queue number
@@ -3407,6 +3408,7 @@ class CameraController(
             sh.upscaleMp = cfg.upscaleMp
             sh.enhanceMode = if (cfg.sensorOutput) 0 else cfg.enhanceMode
             sh.enhanceStrength = cfg.enhanceStrength
+            sh.enhanceTune = intArrayOf(cfg.enhanceShadows, cfg.enhanceContrast, cfg.enhanceColour, cfg.enhanceWarmth)
             sh.iso = if (bracket != null) bracket.iso[bracket.ev.indexOfFirst { it == 0.0 }] else if (photoManualExposure()) cfg.iso else liveIso
             sh.eyeWanted = cfg.mode == 1 && (cfg.eyeRadialBlur || eyeAuto)
             if (cfg.eyeRadialBlur && cfg.mode == 1 && eyeNx >= 0f && SystemClock.elapsedRealtime() - eyeAtMs < 4_000L) sh.eye = floatArrayOf(eyeNx, eyeNy)
@@ -3621,7 +3623,7 @@ class CameraController(
         // colour enhancement corrects the photo before any look; a LOG picture is meant to stay flat
         if (sh.enhanceMode > 0 && sh.logId == 0 && !sh.bw && !rawMonoDone) {
             try {
-                val better = Enhance.apply(AiModels.ctx, out, sh.enhanceMode, sh.enhanceStrength)
+                val better = Enhance.apply(AiModels.ctx, out, sh.enhanceMode, sh.enhanceStrength, sh.enhanceTune)
                 if (better !== out) { out.recycle(); out = better }
             } catch (t: Throwable) {
                 Log.w("IrisCam", "Colour enhancement failed", t)

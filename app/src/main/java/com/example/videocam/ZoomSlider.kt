@@ -213,11 +213,18 @@ class ZoomSlider(ctx: Context) : View(ctx) {
         val cy = h * 0.66f
         c.drawRoundRect(0f, 0f, w, h, 14 * d, 14 * d, bg)
         c.drawLine(pad, cy, w - pad, cy, track)
+        var labelEnd = 0f // right edge of the last number drawn
         for (z in ticks) {
             if (z < minZ - 0.01f || z > maxZ + 0.01f) continue
             val x = xFor(frac(z))
             c.drawLine(x, cy - 5 * d, x, cy + 5 * d, tick)
-            c.drawText(fmt(z), x, cy - 15 * d, text) // above the thumb, never under it
+            val label = fmt(z)
+            val half = text.measureText(label) / 2f
+            val at = x.coerceIn(half + 2 * d, maxOf(half + 2 * d, w - half - 2 * d))
+            if (at - half >= labelEnd + 6 * d) { // crowded numbers are skipped, their tick stays
+                c.drawText(label, at, cy - 15 * d, text) // above the thumb, never under it
+                labelEnd = at + half
+            }
         }
         markA?.let {
             val x = xFor(frac(it))

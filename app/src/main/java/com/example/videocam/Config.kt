@@ -106,6 +106,10 @@ data class Config(
     var upscale: Boolean = false,    // Settings: enlarge saved photos to upscaleMp
     var enhanceMode: Int = 0,        // saved photos: 0 off, 1 Auto Enhance, 2 AI Enhance
     var enhanceStrength: Int = 70,
+    var enhanceShadows: Int = 0,        // Auto Enhance fine tune, -50..50
+    var enhanceContrast: Int = 0,        // Auto Enhance fine tune, -50..50
+    var enhanceColour: Int = 0,        // Auto Enhance fine tune, -50..50
+    var enhanceWarmth: Int = 0,        // Auto Enhance fine tune, -50..50
     var upscaleMp: Int = 24,         // upscale target in megapixels (16-36)
     var bw: Boolean = false,         // photo black and white, high contrast
     var blue: Boolean = false,        // cool blue cinematic photo filter
@@ -198,7 +202,7 @@ data class Config(
         photoW = d.photoW; photoH = d.photoH; flashMode = d.flashMode; timer = d.timer; zsl = d.zsl
         photoNr = d.photoNr; photoNrOff = d.photoNrOff; denoiseMode = d.denoiseMode; photoEdgeLevel = d.photoEdgeLevel
         photoFilterIntensity = d.photoFilterIntensity; photoContrast = d.photoContrast; photoContrastByLens = mutableMapOf()
-        scene = d.scene; hdrFrames = d.hdrFrames; upscale = d.upscale; upscaleMp = d.upscaleMp; enhanceMode = d.enhanceMode; enhanceStrength = d.enhanceStrength; smartIso = d.smartIso; fastMovingObjects = d.fastMovingObjects
+        scene = d.scene; hdrFrames = d.hdrFrames; upscale = d.upscale; upscaleMp = d.upscaleMp; enhanceMode = d.enhanceMode; enhanceStrength = d.enhanceStrength; enhanceShadows = d.enhanceShadows; enhanceContrast = d.enhanceContrast; enhanceColour = d.enhanceColour; enhanceWarmth = d.enhanceWarmth; smartIso = d.smartIso; fastMovingObjects = d.fastMovingObjects
         bw = d.bw; blue = d.blue; glow = d.glow; photoLook = d.photoLook
         portraitPhotoModeEnabled = d.portraitPhotoModeEnabled; portraitPhotoModel = d.portraitPhotoModel
         portraitBlurPercent = d.portraitBlurPercent; eyeRadialBlur = d.eyeRadialBlur
@@ -272,6 +276,10 @@ data class Config(
         upscaleMp = o.upscaleMp
         enhanceMode = o.enhanceMode
         enhanceStrength = o.enhanceStrength
+        enhanceShadows = o.enhanceShadows
+        enhanceContrast = o.enhanceContrast
+        enhanceColour = o.enhanceColour
+        enhanceWarmth = o.enhanceWarmth
         bw = o.bw
         blue = o.blue
         glow = o.glow
@@ -393,6 +401,10 @@ data class Config(
         .put("upscaleMp", upscaleMp)
         .put("enhanceMode", enhanceMode)
         .put("enhanceStrength", enhanceStrength)
+        .put("enhanceShadows", enhanceShadows)
+        .put("enhanceContrast", enhanceContrast)
+        .put("enhanceColour", enhanceColour)
+        .put("enhanceWarmth", enhanceWarmth)
         .put("bw", bw)
         .put("blue", blue)
         .put("glow", glow)
@@ -574,6 +586,10 @@ data class Config(
                 upscaleMp = o.optInt("upscaleMp", d.upscaleMp).coerceIn(16, 36),
                 enhanceMode = o.optInt("enhanceMode", d.enhanceMode).coerceIn(0, 2),
                 enhanceStrength = o.optInt("enhanceStrength", d.enhanceStrength).coerceIn(10, 100),
+                enhanceShadows = o.optInt("enhanceShadows", d.enhanceShadows).coerceIn(-50, 50),
+                enhanceContrast = o.optInt("enhanceContrast", d.enhanceContrast).coerceIn(-50, 50),
+                enhanceColour = o.optInt("enhanceColour", d.enhanceColour).coerceIn(-50, 50),
+                enhanceWarmth = o.optInt("enhanceWarmth", d.enhanceWarmth).coerceIn(-50, 50),
                 bw = selectedFilter == 1,
                 blue = false,
                 glow = false,

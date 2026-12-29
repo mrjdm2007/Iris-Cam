@@ -18,7 +18,7 @@ object EnhanceCore {
     private fun luma(r: Float, g: Float, b: Float) = 0.2126f * r + 0.7152f * g + 0.0722f * b
 
     /** [px] = ARGB pixels of a thumbnail. */
-    fun autoLut(px: IntArray): FloatArray {
+    fun autoLut(px: IntArray, shadows: Float = 0f, contrast: Float = 0f, colour: Float = 0f, warmth: Float = 0f): FloatArray {
         val hist = IntArray(256)
         var sumY = 0.0; var sumSat = 0.0
         var wr = 0.0; var wg = 0.0; var wb = 0.0; var wn = 0
@@ -56,6 +56,11 @@ object EnhanceCore {
             fun gain(v: Double) = if (v > 0.0) (1.0 + (grey / v - 1.0) * 0.6).toFloat().coerceIn(0.9f, 1.1f) else 1f
             gr = gain(wr); gg = gain(wg); gb = gain(wb)
         }
+        // the user's fine tune on top of the measured correction
+        gr *= 1f + 0.08f * warmth
+        gb *= 1f - 0.08f * warmth
+        val open = lift + 0.45f * shadows
+        val curve = punch + 0.35f * contrast
         val out = FloatArray(N * N * N * 3)
         var i = 0
         for (bi in 0 until N) for (gi in 0 until N) for (ri in 0 until N) {
@@ -63,8 +68,8 @@ object EnhanceCore {
             var r = level(ri, gr); var g = level(gi, gg); var b = level(bi, gb)
             val y = luma(r, g, b)
             if (y > 0f) {
-                val lifted = y + lift * y * (1f - y) * (1f - y)
-                val curved = lifted + punch * (lifted * lifted * (3f - 2f * lifted) - lifted)
+                val lifted = y + open * y * (1f - y) * (1f - y)
+                val curved = lifted + curve * (lifted * lifted * (3f - 2f * lifted) - lifted)
                 // never scale past white in one channel, which would shift the hue
                 val k = minOf(curved / y, 1f / maxOf(r, g, b))
                 r *= k; g *= k; b *= k
@@ -72,7 +77,7 @@ object EnhanceCore {
             val hi = maxOf(r, g, b)
             val sat = if (hi > 0f) (hi - minOf(r, g, b)) / hi else 0f
             val skin = r > g && g > b && sat in 0.15f..0.65f
-            val boost = 1f + vib * (1f - sat) * (if (skin) 0.3f else 1f)
+            val boost = (1f + vib * (1f - sat) * (if (skin) 0.3f else 1f)) * (1f + colour * (if (skin) 0.15f else 0.35f))
             val y2 = luma(r, g, b)
             out[i++] = (y2 + (r - y2) * boost).coerceIn(0f, 1f)
             out[i++] = (y2 + (g - y2) * boost).coerceIn(0f, 1f)

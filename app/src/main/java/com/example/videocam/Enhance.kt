@@ -33,9 +33,9 @@ object Enhance {
     }
 
     /** Returns [src] itself when there is nothing to do. */
-    fun apply(ctx: Context, src: Bitmap, mode: Int, strength: Int): Bitmap {
+    fun apply(ctx: Context, src: Bitmap, mode: Int, strength: Int, tune: IntArray): Bitmap {
         if (mode == OFF || strength <= 0) return src
-        val floats = if (mode == AI) model(ctx).lut(thumb(src, EnhanceCore.AI_SIDE)) else EnhanceCore.autoLut(thumb(src, 128))
+        val floats = if (mode == AI) model(ctx).lut(thumb(src, EnhanceCore.AI_SIDE)) else EnhanceCore.autoLut(thumb(src, 128), tune[0] / 50f, tune[1] / 50f, tune[2] / 50f, tune[3] / 50f)
         return CineLut.applyBitmap(src, CineLut.Data(EnhanceCore.N, floats, pure = true), strength)
     }
 }
