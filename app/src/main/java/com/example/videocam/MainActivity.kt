@@ -249,6 +249,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 clipBounds = clip
             }
             cover.addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
+            // our own copies: ImageView.getImageMatrix() answers identity until the view has been laid out,
+            // which threw the held picture into the top-left corner and left the preview black
+            var imageM = android.graphics.Matrix(still)
             // a real GPU blur where the phone has one; older phones get a filtered quarter-size copy
             val blurred = if (Build.VERSION.SDK_INT >= 31) shot else {
                 val half = android.graphics.Bitmap.createScaledBitmap(shot, maxOf(2, shot.width / 2), maxOf(2, shot.height / 2), true)
@@ -275,6 +278,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
             cover.addView(fill, 0, FrameLayout.LayoutParams(MATCH, MATCH))
             cover.addView(soft, FrameLayout.LayoutParams(MATCH, MATCH))
+            var softM = android.graphics.Matrix(softBase)
+            var fillM = android.graphics.Matrix(softBase)
             // photo and video frame the preview differently: glide the held picture to the new shape
             var shown = oldRect
             glide = { to, ms, done ->
@@ -282,9 +287,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 else {
                     val start = shown
                     shown = to
-                    val from = android.graphics.Matrix(image.imageMatrix)
-                    val fromSoft = android.graphics.Matrix(soft.imageMatrix)
-                    val fromFill = android.graphics.Matrix(fill.imageMatrix)
+                    val from = android.graphics.Matrix(imageM)
+                    val fromSoft = android.graphics.Matrix(softM)
+                    val fromFill = android.graphics.Matrix(fillM)
                     // same scene size before and after: photo and video are different crops of one 4:3 sensor
                     val match = if (label == "Photo" || label == "Video") sensorScale(to) / sensorScale(start) else
                         maxOf(to.width() / start.width(), to.height() / start.height())
@@ -300,12 +305,15 @@ class MainActivity : Activity(), CameraController.Callbacks {
                                 setTranslate(-start.centerX(), -start.centerY()); postScale(k, k); postTranslate(r.centerX(), r.centerY())
                             }
                             val move = moveBy(mix(1f, match))
-                            fill.imageMatrix = android.graphics.Matrix(fromFill).apply {
+                            fillM = android.graphics.Matrix(fromFill).apply {
                                 postConcat(moveBy(maxOf(r.width() / start.width(), r.height() / start.height())))
                             }
+                            fill.imageMatrix = fillM
                             val box = android.graphics.Rect(); r.roundOut(box)
-                            image.imageMatrix = android.graphics.Matrix(from).apply { postConcat(move) }
-                            soft.imageMatrix = android.graphics.Matrix(fromSoft).apply { postConcat(move) }
+                            imageM = android.graphics.Matrix(from).apply { postConcat(move) }
+                            softM = android.graphics.Matrix(fromSoft).apply { postConcat(move) }
+                            image.imageMatrix = imageM
+                            soft.imageMatrix = softM
                             image.clipBounds = box
                             soft.clipBounds = box
                             fill.clipBounds = box
@@ -325,8 +333,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 interpolator = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
                 addUpdateListener {
                     val k = it.animatedValue as Float
-                    image.imageMatrix = android.graphics.Matrix(still).apply { postScale(k, k, clip.exactCenterX(), clip.exactCenterY()) }
-                    soft.imageMatrix = android.graphics.Matrix(softBase).apply { postScale(k, k, clip.exactCenterX(), clip.exactCenterY()) }
+                    imageM = android.graphics.Matrix(still).apply { postScale(k, k, clip.exactCenterX(), clip.exactCenterY()) }
+                    softM = android.graphics.Matrix(softBase).apply { postScale(k, k, clip.exactCenterX(), clip.exactCenterY()) }
+                    image.imageMatrix = imageM
+                    soft.imageMatrix = softM
                 }
             }
         } else cover.setBackgroundColor(Color.BLACK)
@@ -2547,6 +2557,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
+        PhotoEyeBlur.amount = getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("eye_blur_pct", 100) / 100f
         setContentView(root)
         Ui.applyPressFx(root)
         root.post { showFirstRunGuidePrompt() }
@@ -3583,8 +3594,27 @@ class MainActivity : Activity(), CameraController.Callbacks {
             max = 100 // photo: 0-100%, 100% = the strongest blur (stored internally as 0-200)
             progress = if (video) cfg.portraitVideoBlur.coerceIn(0, 100) else (cfg.portraitBlurPercent / 2).coerceIn(0, 100)
         }
+        val eyeLabel = TextView(this).apply { setTextColor(light); textSize = 12f; setPadding(0, dp(12), 0, 0) }
+        val eyeBar = SeekBar(this).apply {
+            max = 200
+            progress = getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("eye_blur_pct", 100)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
+                    eyeLabel.text = "EYE RADIAL BLUR INTENSITY · $value%"
+                    if (!fromUser) return
+                    PhotoEyeBlur.amount = value / 100f
+                    getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("eye_blur_pct", value).apply()
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        eyeLabel.text = "EYE RADIAL BLUR INTENSITY · ${eyeBar.progress}%"
         fun refresh() {
             val v = bar.progress
+            // photo: only with Eye radial blur selected; portrait video always has it
+            eyeLabel.visibility = if (video || portraitEye()) View.VISIBLE else View.GONE
+            eyeBar.visibility = eyeLabel.visibility
             label.text = if (!video && portraitEye()) "MANUAL AMOUNT · not used by Eye radial blur" else if (cfg.portraitSmart) "MANUAL AMOUNT · off while Smart blur is on" else "MANUAL AMOUNT · $v%"
             bar.isEnabled = !cfg.portraitSmart && (video || !portraitEye())
         }
@@ -3610,6 +3640,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         box.addView(group)
         box.addView(label)
         box.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP))
+        box.addView(eyeLabel)
+        box.addView(eyeBar, LinearLayout.LayoutParams(MATCH, WRAP))
         refresh()
     }
 

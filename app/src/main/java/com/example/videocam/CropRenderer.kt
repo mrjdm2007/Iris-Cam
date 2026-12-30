@@ -646,7 +646,7 @@ class CropRenderer(
                 val want = if (portraitOn && AiModels.thermal < 2 && eyeStampNs != 0L && nn - eyeStampNs < 700_000_000L) 1f else 0f
                 radialAmt += (want - radialAmt).coerceIn(-dtr / 0.6f, dtr / 0.6f)
                 GLES20.glUniform2f(uEyeLoc, eyeTx, eyeTy)
-                GLES20.glUniform1f(uRadial, radialAmt)
+                GLES20.glUniform1f(uRadial, radialAmt * PhotoEyeBlur.amount)
             }
             run {
                 val bl = if (portraitOn) bgToneLevel else 0
@@ -819,7 +819,7 @@ class CropRenderer(
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             GLES20.glViewport(0, 0, outW, outH)
             GLES20.glUniform1f(uPortrait, 1f)
-            GLES20.glUniform1f(uRadial, radialAmt)
+            GLES20.glUniform1f(uRadial, radialAmt * PhotoEyeBlur.amount)
             setToneUniforms(true)
             GLES20.glUniform1f(uFlipY, 1f)
         }

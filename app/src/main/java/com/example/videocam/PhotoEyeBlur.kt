@@ -26,6 +26,9 @@ import kotlin.math.pow
  * edge and nothing looks cut out. Runs on the CPU canvas.
  */
 object PhotoEyeBlur {
+    /** User's intensity for photo and video: 0 = off, 1 = the standard look, 2 = double. */
+    @Volatile var amount = 1f
+
     private fun smooth(e0: Float, e1: Float, v: Float): Float {
         val t = ((v - e0) / (e1 - e0)).coerceIn(0f, 1f)
         return t * t * (3f - 2f * t)
@@ -82,6 +85,8 @@ object PhotoEyeBlur {
      */
     fun apply(src: Bitmap, ex: Float, ey: Float, faceW: Float = 0f): Bitmap? {
         if (src.isRecycled || src.width < 16 || src.height < 16) return null
+        val strength = amount
+        if (strength <= 0f) return src
         val w = src.width.toFloat(); val h = src.height.toFloat()
         val cx = ex.coerceIn(0f, 1f) * w; val cy = ey.coerceIn(0f, 1f) * h
         val maxD = max(max(hypot(cx, cy), hypot(w - cx, cy)), max(hypot(cx, h - cy), hypot(w - cx, h - cy)))
@@ -99,7 +104,7 @@ object PhotoEyeBlur {
                 cur = next; factor *= 2f
             }
             val copy = cur.copy(Bitmap.Config.ARGB_8888, true)
-            soften(copy, (l[1] * scale).toInt())
+            soften(copy, (l[1] * scale * max(1f, strength)).toInt()) // above 100 %: wider blur
             copy
         }
         if (cur !== src) cur.recycle()
@@ -115,6 +120,7 @@ object PhotoEyeBlur {
                 floatArrayOf(0f, from / to, (from + to) / (2f * to), 1f), Shader.TileMode.CLAMP)
             val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
             paint.shader = ComposeShader(picture, mask, PorterDuff.Mode.DST_IN)
+            paint.alpha = (minOf(strength, 1f) * 255f).toInt() // below 100 %: mixed with the sharp picture
             canvas.drawRect(0f, 0f, w, h, paint)
             copy.recycle()
         }

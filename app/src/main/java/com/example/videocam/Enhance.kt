@@ -10,6 +10,7 @@ object Enhance {
     const val AI = 2
     const val RICH = 3
     const val PRO = 4
+    private const val MAX_PRO = 40
     val NAMES = listOf("Off", "Auto Enhance", "AI Enhance", "Rich Colour", "AI Shadows + Colour")
 
     private var model: EnhanceCore.Model? = null
@@ -40,16 +41,18 @@ object Enhance {
      * the lifted picture, then vibrance, skin protection and a gentle toe are folded into the same LUT.
      */
     private fun twoPass(ctx: Context, src: Bitmap, strength: Int, liftShadows: Boolean): Bitmap {
+        // the slider's 100 % is what 40 % used to be: the full effect was oversaturated
+        val amount = (strength.coerceIn(0, 100) * MAX_PRO + 50) / 100
         var base = src
         if (liftShadows && ZeroDce.available()) {
             val copy = src.copy(Bitmap.Config.ARGB_8888, true)
             if (copy != null) {
-                if (ZeroDce.apply(copy, 0.45f * strength / 100f)) base = copy else copy.recycle()
+                if (ZeroDce.apply(copy, 0.45f * amount / 100f)) base = copy else copy.recycle()
             }
         }
         return try {
             val floats = EnhanceCore.vivid(model(ctx).lut(thumb(base, EnhanceCore.AI_SIDE)))
-            val out = CineLut.applyBitmap(base, CineLut.Data(EnhanceCore.N, floats, pure = true), strength)
+            val out = CineLut.applyBitmap(base, CineLut.Data(EnhanceCore.N, floats, pure = true), amount)
             if (base !== src && base !== out) base.recycle()
             out
         } catch (t: Throwable) {
