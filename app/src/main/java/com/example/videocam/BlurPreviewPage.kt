@@ -1,0 +1,283 @@
+package com.example.videocam
+
+import android.app.Dialog
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.TextureView
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.SeekBar
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetectorOptions
+import com.google.mlkit.vision.face.FaceLandmark
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
+import kotlin.math.hypot
+
+/**
+ * "Portrait blur preview": a full page showing the live camera (540p) with green, focus-peaking style marks on
+ * everything that will be blurred. Back closes it and frees everything. Memory stays flat: one input picture,
+ * two output pictures and one pixel array are reused, and one face detector serves the whole page.
+ */
+object BlurPreviewPage {
+    class Slider(val title: String, val max: Int, val value: Int, val unit: String, val set: (Int) -> Unit)
+
+    /**
+     * [eyeMode]: Eye radial blur, otherwise background blur. [strength] 0..1 = how strong the chosen blur is.
+     * [alive] turns false when the camera screen is left.
+     */
+    fun show(
+        a: MainActivity, tv: TextureView, eyeMode: Boolean, eyeStart: FloatArray, sliders: List<Slider>,
+        strength: () -> Float, alive: () -> Boolean, closed: () -> Unit
+    ) {
+        if (!tv.isAvailable || tv.width <= 0 || tv.height <= 0) return
+        fun dp(v: Int) = Ui.dp(a, v)
+        val short = minOf(tv.width, tv.height)
+        val w = 540 * tv.width / short
+        val h = 540 * tv.height / short
+        val input = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val outputs = Array(2) { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }
+        val px = IntArray(w * h)
+        val luma = IntArray(w * h)
+        var next = 0
+
+        val dlg = Dialog(a, android.R.style.Theme_Material_NoActionBar_Fullscreen)
+        val original = AtomicBoolean(false) // true while the picture is held: show it without the green
+        val mode = if (eyeMode) "Eye radial blur" else if (sliders.any { it.title == "Amount" }) "Manual blur" else "Smart blur"
+        fun full(top: Int = 0) = LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { topMargin = dp(top) }
+        val page = LinearLayout(a).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Ui.BAR)
+            fitsSystemWindows = true
+        }
+
+        // header: back, title, which effect is being previewed
+        val header = LinearLayout(a).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(8), dp(16), dp(8)) }
+        header.addView(Ui.text(a, "‹", 30f, Ui.TEXT).apply {
+            gravity = Gravity.CENTER
+            contentDescription = "Back"
+            setOnClickListener { dlg.dismiss() }
+            Ui.pressFx(this)
+        }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val titles = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), 0, 0, 0) }
+        titles.addView(Ui.text(a, "Portrait blur preview", 18f, Ui.TEXT, bold = true))
+        titles.addView(Ui.text(a, mode, 12f, Ui.ACCENT, bold = true))
+        header.addView(titles, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+        page.addView(header, full())
+
+        // the picture: as large as fits, rounded, with a legend on top of it
+        val stage = FrameLayout(a)
+        val frame = FrameLayout(a).apply {
+            background = Ui.surface(a, Ui.TILE, 20f, Ui.STROKE)
+            clipToOutline = true
+        }
+        val picture = ImageView(a).apply { scaleType = ImageView.ScaleType.FIT_XY }
+        frame.addView(picture, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
+        val note = Ui.text(a, "● Green = blurred", 12f, 0xFF5CFF7A.toInt(), bold = true).apply {
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = Ui.surface(a, 0xB3000000.toInt(), 14f)
+        }
+        frame.addView(note, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.TOP or Gravity.START).apply { setMargins(dp(10), dp(10), 0, 0) })
+        frame.addView(Ui.text(a, "Hold to see without green", 11f, Ui.TEXT).apply {
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = Ui.surface(a, 0x99000000.toInt(), 12f)
+        }, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(10) })
+        frame.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> original.set(true)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> original.set(false)
+            }
+            true
+        }
+        stage.addView(frame, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH, Gravity.CENTER))
+        stage.addOnLayoutChangeListener { _, l, t, r, bottom, _, _, _, _ ->
+            val k = minOf((r - l).toFloat() / w, (bottom - t).toFloat() / h)
+            val lp = frame.layoutParams as FrameLayout.LayoutParams
+            val fw = (w * k).toInt(); val fh = (h * k).toInt()
+            if (fw > 0 && (lp.width != fw || lp.height != fh)) {
+                lp.width = fw; lp.height = fh
+                stage.post { frame.layoutParams = lp }
+            }
+        }
+        page.addView(stage, LinearLayout.LayoutParams(Ui.MATCH, 0, 1f).apply { setMargins(dp(12), 0, dp(12), 0) })
+
+        // controls
+        val panel = LinearLayout(a).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(6), dp(16), dp(16))
+            background = Ui.surface(a, Ui.CARD, 24f, Ui.STROKE)
+        }
+        val resets = ArrayList<() -> Unit>()
+        sliders.forEach { s ->
+            val row = LinearLayout(a).apply { gravity = Gravity.CENTER_VERTICAL }
+            row.addView(Ui.text(a, s.title, 14f, Ui.TEXT, bold = true), LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+            val value = Ui.text(a, "${s.value}${s.unit}", 14f, Ui.ACCENT, bold = true)
+            row.addView(value)
+            panel.addView(row, full(12))
+            val bar = SeekBar(a).apply {
+                Fx.tint(this)
+                max = s.max
+                progress = s.value
+                contentDescription = s.title
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: SeekBar?, v: Int, fromUser: Boolean) {
+                        value.text = "$v${s.unit}"
+                        if (fromUser) s.set(v)
+                    }
+                    override fun onStartTrackingTouch(bar: SeekBar?) {}
+                    override fun onStopTrackingTouch(bar: SeekBar?) {}
+                })
+            }
+            panel.addView(bar, full(2))
+            if (s.title == "Transition") {
+                val ends = LinearLayout(a)
+                ends.addView(Ui.text(a, "Crisp", 11f, Ui.MUTED), LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+                ends.addView(Ui.text(a, "Gradual", 11f, Ui.MUTED))
+                panel.addView(ends, full())
+            }
+            resets.add { bar.progress = s.value; s.set(s.value) }
+        }
+        val buttons = LinearLayout(a)
+        fun button(label: String, fill: Int, colour: Int, action: () -> Unit) = Ui.text(a, label, 14f, colour, bold = true).apply {
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            background = Ui.surface(a, fill, 16f, Ui.STROKE)
+            setOnClickListener { action() }
+            Ui.pressFx(this)
+        }
+        buttons.addView(button("Reset", Ui.TILE, Ui.TEXT) { resets.forEach { it() } },
+            LinearLayout.LayoutParams(0, Ui.WRAP, 1f).apply { rightMargin = dp(10) })
+        buttons.addView(button("Done", Ui.ACCENT, Ui.ON_ACCENT) { dlg.dismiss() }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+        panel.addView(buttons, full(14))
+        page.addView(panel, full(12).apply { setMargins(dp(12), dp(12), dp(12), dp(12)) })
+
+        val ui = Handler(Looper.getMainLooper())
+        val painter = Executors.newSingleThreadExecutor()
+        val finder = Executors.newSingleThreadExecutor()
+        val painting = AtomicBoolean(false)
+        val finding = AtomicBoolean(false)
+        var open = true
+        var foundAt = 0L
+        @Suppress("UNCHECKED_CAST")
+        val eye = java.util.concurrent.atomic.AtomicReference(eyeStart)
+        val subject = java.util.concurrent.atomic.AtomicReference<CutoutCache.Cutout?>(null)
+        val detector = if (!eyeMode) null else FaceDetection.getClient(
+            FaceDetectorOptions.Builder().setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL).build()
+        )
+        // the softened mask is only rebuilt when the subject or the Transition slider changes
+        var softFor: CutoutCache.Cutout? = null
+        var softAt = -1
+        var soft: FloatArray? = null
+
+        fun find(small: Bitmap) {
+            if (detector != null) {
+                val face = Tasks.await(detector.process(InputImage.fromBitmap(small, 0)), 3, TimeUnit.SECONDS)
+                    .maxByOrNull { it.boundingBox.width() * it.boundingBox.height() } ?: return
+                val p = face.getLandmark(FaceLandmark.LEFT_EYE)?.position
+                val x = p?.x ?: face.boundingBox.exactCenterX()
+                val y = p?.y ?: (face.boundingBox.top + face.boundingBox.height() * 0.4f)
+                eye.set(floatArrayOf(x / small.width, y / small.height))
+            } else {
+                subject.set(CutoutCache.segmentSmall(small))
+            }
+        }
+
+        fun paint(out: Bitmap) {
+            input.getPixels(px, 0, w, 0, 0, w, h)
+            for (i in px.indices) {
+                val c = px[i]
+                luma[i] = (((c shr 16) and 255) * 3 + ((c shr 8) and 255) * 6 + (c and 255)) / 10
+            }
+            val cut = subject.get()
+            if (!eyeMode && cut != null && (cut !== softFor || PhotoEyeBlur.bgTransition != softAt)) {
+                softFor = cut
+                softAt = PhotoEyeBlur.bgTransition
+                soft = cut.mask.copyOf().also { PhotoEyeBlur.soften(it, cut.w, cut.h) }
+            }
+            val mask = soft
+            val e = eye.get()
+            val amount = if (original.get()) 0f else strength().coerceIn(0f, 1f)
+            for (y in 0 until h) for (x in 0 until w) {
+                val i = y * w + x
+                var k = 0f
+                if (eyeMode) k = PhotoEyeBlur.eyeWeight(hypot(x.toFloat() / w - e[0], y.toFloat() / h - e[1]))
+                else if (mask != null && softFor != null) {
+                    val m = softFor!!
+                    k = 1f - ((mask[(y * m.h / h) * m.w + x * m.w / w] - 0.05f) / 0.9f).coerceIn(0f, 1f)
+                }
+                if (amount <= 0f) k = 0f
+                if (k <= 0.02f) continue
+                // focus-peaking look: bright green on edges and texture, a faint wash so plain areas still read
+                val edge = x + 1 < w && y + 1 < h && abs(luma[i] - luma[i + 1]) + abs(luma[i] - luma[i + w]) > 14
+                val t = if (edge) k else k * (0.08f + 0.17f * amount)
+                val c = px[i]
+                px[i] = Color.rgb(
+                    (((c shr 16) and 255) * (1 - t)).toInt(),
+                    (((c shr 8) and 255) * (1 - t) + 255 * t).toInt(),
+                    ((c and 255) * (1 - t)).toInt()
+                )
+            }
+            out.setPixels(px, 0, w, 0, 0, w, h)
+        }
+
+        val tick = object : Runnable {
+            override fun run() {
+                if (!open) return
+                if (!alive()) { dlg.dismiss(); return }
+                ui.postDelayed(this, 80L)
+                if (painting.get() || !tv.isAvailable) return
+                runCatching { PreviewGrab.fill(tv, input) }.onFailure { return }
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - foundAt >= (if (eyeMode) 150L else 500L) && finding.compareAndSet(false, true)) {
+                    foundAt = now
+                    val small = Bitmap.createScaledBitmap(input, 384, (384 * h / w).coerceAtLeast(2), true)
+                    finder.execute {
+                        runCatching { find(small) }
+                        small.recycle()
+                        finding.set(false)
+                    }
+                }
+                painting.set(true)
+                val out = outputs[next]
+                next = 1 - next
+                painter.execute {
+                    val ok = runCatching { paint(out) }.isSuccess
+                    ui.post {
+                        if (open && ok) {
+                            picture.setImageBitmap(out)
+                            picture.invalidate()
+                            note.text = if (!eyeMode && subject.get() == null) "● Looking for the subject…" else "● Green = blurred"
+                        }
+                        painting.set(false)
+                    }
+                }
+            }
+        }
+
+        dlg.setContentView(page)
+        dlg.setOnDismissListener {
+            open = false
+            ui.removeCallbacks(tick)
+            picture.setImageDrawable(null)
+            // close the detector after any search still running on it
+            finder.execute { detector?.close() }
+            finder.shutdown()
+            painter.shutdown()
+            closed()
+        }
+        dlg.show()
+        Ui.track(dlg)
+        ui.post(tick)
+    }
+}

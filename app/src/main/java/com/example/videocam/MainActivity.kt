@@ -3662,102 +3662,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
             })
         }
         eyeLabel.text = "EYE RADIAL BLUR INTENSITY · ${eyeBar.progress}%"
-        // Transition slider + preview (green = what gets blurred), for whichever effect is picked
-        val transLabel = TextView(this).apply { setTextColor(light); textSize = 12f; setPadding(0, dp(12), 0, 0) }
-        val transBar = SeekBar(this).apply { max = 100 }
-        val note = TextView(this).apply { setTextColor(Ui.BODY); textSize = 12f; setPadding(0, dp(8), 0, dp(4)) }
-        val shot = ImageView(this).apply { adjustViewBounds = true }
-        // Live preview at 540p: one thread paints the green, another keeps finding the eye / subject
-        var alive = false // main thread only
-        val painting = java.util.concurrent.atomic.AtomicBoolean(false)
-        val finding = java.util.concurrent.atomic.AtomicBoolean(false)
-        var painter: java.util.concurrent.ExecutorService? = null
-        var finder: java.util.concurrent.ExecutorService? = null
-        val eyeAt = java.util.concurrent.atomic.AtomicReference(cam.lastEye() ?: floatArrayOf(0.5f, 0.4f))
-        val subject = java.util.concurrent.atomic.AtomicReference<CutoutCache.Cutout?>(null)
-        val searched = java.util.concurrent.atomic.AtomicBoolean(false)
-        fun tint(f: Bitmap, eyeOn: Boolean): Bitmap {
-            val w = f.width; val h = f.height
-            val px = IntArray(w * h); f.getPixels(px, 0, w, 0, 0, w, h)
-            val eye = eyeAt.get()
-            val cut = subject.get()
-            val mask = if (eyeOn) null else cut?.mask?.copyOf()?.also { PhotoEyeBlur.soften(it, cut.w, cut.h) }
-            for (y in 0 until h) for (x in 0 until w) {
-                val a = if (eyeOn) {
-                    PhotoEyeBlur.eyeWeight(kotlin.math.hypot(x.toFloat() / w - eye[0], y.toFloat() / h - eye[1]))
-                } else if (mask != null && cut != null) {
-                    1f - ((mask[(y * cut.h / h) * cut.w + x * cut.w / w] - 0.05f) / 0.9f).coerceIn(0f, 1f)
-                } else 0f
-                if (a <= 0f) continue
-                val k = a * 0.65f
-                val c = px[y * w + x]
-                px[y * w + x] = Color.rgb((Color.red(c) * (1 - k)).toInt(), (Color.green(c) * (1 - k) + 255 * k).toInt(), (Color.blue(c) * (1 - k)).toInt())
-            }
-            return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+        val previewButton = Ui.text(this, "Portrait blur preview", 14f, Ui.ACCENT, bold = true).apply {
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            background = Ui.surface(this@MainActivity, Ui.TILE, 16f, Ui.STROKE)
+            Ui.pressFx(this)
         }
-        val tick = object : Runnable {
-            override fun run() {
-                if (!alive) return
-                ui.postDelayed(this, 66L) // about 15 pictures a second
-                if (!tv.isAvailable || tv.width <= 0 || tv.height <= 0 || painting.get()) return
-                val short = minOf(tv.width, tv.height)
-                val frame = runCatching {
-                    Bitmap.createBitmap(540 * tv.width / short, 540 * tv.height / short, Bitmap.Config.ARGB_8888).also { PreviewGrab.fill(tv, it) }
-                }.getOrNull() ?: return
-                val eyeOn = if (video) PhotoEyeBlur.videoEye else portraitEye()
-                if (finding.compareAndSet(false, true)) {
-                    val copy = frame.copy(Bitmap.Config.ARGB_8888, false)
-                    finder?.execute {
-                        runCatching {
-                            if (eyeOn) PhotoEyeBlur.findEye(copy, eyeAt.get())?.let { eyeAt.set(it) }
-                            else { subject.set(CutoutCache.segmentSubject(copy)); searched.set(true) }
-                        }
-                        finding.set(false)
-                    }
-                }
-                painting.set(true)
-                painter?.execute {
-                    val out = runCatching { tint(frame, eyeOn) }.getOrNull()
-                    ui.post {
-                        if (alive && out != null) {
-                            shot.setImageBitmap(out)
-                            note.text = if (!eyeOn && subject.get() == null) (if (searched.get()) "Live preview: no subject found" else "Live preview: finding the subject…") else "Green = blurred"
-                        }
-                        painting.set(false)
-                    }
-                }
-            }
-        }
-        shot.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(view: View) {
-                if (alive) return
-                alive = true
-                painter = java.util.concurrent.Executors.newSingleThreadExecutor()
-                finder = java.util.concurrent.Executors.newSingleThreadExecutor()
-                painting.set(false); finding.set(false)
-                ui.post(tick)
-            }
-            override fun onViewDetachedFromWindow(view: View) {
-                alive = false
-                ui.removeCallbacks(tick)
-                painter?.shutdown(); finder?.shutdown()
-            }
-        })
-        transBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
-                val eyeOn = if (video) PhotoEyeBlur.videoEye else portraitEye()
-                transLabel.text = "TRANSITION · $value"
-                if (!fromUser) return
-                if (eyeOn) PhotoEyeBlur.eyeTransition = value else PhotoEyeBlur.bgTransition = value
-                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt(if (eyeOn) "eye_transition" else "bg_transition", value).apply()
-            }
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-        })
         fun refresh() {
             val v = bar.progress
-            transBar.progress = if (if (video) PhotoEyeBlur.videoEye else portraitEye()) PhotoEyeBlur.eyeTransition else PhotoEyeBlur.bgTransition
-            transLabel.text = "TRANSITION · ${transBar.progress}"
             // one effect at a time: Eye radial blur shows only its intensity, the others only the amount
             val eyeOn = eyeSelected()
             eyeLabel.visibility = if (eyeOn) View.VISIBLE else View.GONE
@@ -3795,10 +3707,33 @@ class MainActivity : Activity(), CameraController.Callbacks {
         box.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP))
         box.addView(eyeLabel)
         box.addView(eyeBar, LinearLayout.LayoutParams(MATCH, WRAP))
-        box.addView(note)
-        box.addView(shot, LinearLayout.LayoutParams(MATCH, dp(360)))
-        box.addView(transLabel)
-        box.addView(transBar, LinearLayout.LayoutParams(MATCH, WRAP))
+        box.addView(previewButton, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) })
+        var pageOpen = false
+        previewButton.setOnClickListener {
+            if (pageOpen) return@setOnClickListener
+            val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
+            val eyeOn = if (video) PhotoEyeBlur.videoEye else portraitEye()
+            val sliders = ArrayList<BlurPreviewPage.Slider>()
+            if (eyeOn) sliders.add(BlurPreviewPage.Slider("Intensity", 200, eyeBar.progress, "%") {
+                eyeBar.progress = it
+                PhotoEyeBlur.amount = it / 100f
+                ui.edit().putInt("eye_blur_pct", it).apply()
+            }) else if (!cfg.portraitSmart) sliders.add(BlurPreviewPage.Slider("Amount", 100, bar.progress, "%") { bar.progress = it
+                if (video) cfg.portraitVideoBlur = it else cfg.portraitBlurPercent = it * 2
+                cfgDirty = true
+            })
+            sliders.add(BlurPreviewPage.Slider("Transition", 100, if (eyeOn) PhotoEyeBlur.eyeTransition else PhotoEyeBlur.bgTransition, "") {
+                if (eyeOn) PhotoEyeBlur.eyeTransition = it else PhotoEyeBlur.bgTransition = it
+                ui.edit().putInt(if (eyeOn) "eye_transition" else "bg_transition", it).apply()
+            })
+            pageOpen = true
+            BlurPreviewPage.show(
+                this, tv, eyeOn, cam.lastEye() ?: floatArrayOf(0.5f, 0.4f), sliders,
+                { if (eyeOn) PhotoEyeBlur.amount else if (cfg.portraitSmart) 1f else bar.progress / 100f },
+                { activityResumed }
+            ) { pageOpen = false; refresh() }
+            if (!tv.isAvailable) pageOpen = false
+        }
         refresh()
     }
 
