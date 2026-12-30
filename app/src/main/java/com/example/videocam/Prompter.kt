@@ -48,7 +48,7 @@ object Prompter {
         }
         fun slider(label: String, lo: Int, hi: Int, now: Int, change: (Int) -> Unit) = LinearLayout(a).apply {
             addView(TextView(a).apply { text = label; setTextColor(Color.WHITE); setPadding(24, 0, 0, 0) })
-            addView(SeekBar(a).apply {
+            addView(SeekBar(a).apply { Fx.tint(this);
                 max = hi - lo; progress = now - lo
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) = change(p + lo)

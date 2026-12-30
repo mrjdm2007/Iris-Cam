@@ -49,7 +49,7 @@ class VerticalSlider(ctx: Context) : View(ctx) {
         textAlign = Paint.Align.LEFT
     }
     private val thumbText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF3A2A00.toInt()
+        color = 0xFF1C1F25.toInt()
         textSize = 10f * density
         textAlign = Paint.Align.CENTER
         isFakeBoldText = true
@@ -76,6 +76,7 @@ class VerticalSlider(ctx: Context) : View(ctx) {
         var lastLabelY = -100f * density
         canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), 28 * density, 28 * density, bg)
         canvas.drawLine(cx, pad, cx, height - pad, track)
+        canvas.drawLine(cx, pad, cx, thumbY, Paint(track).apply { color = 0xFF3B7DF6.toInt() })
         // Distance based: far end = infinity, near end = 1.5 m. Position f is 1.5 / distance (diopters), so ticks sit at real distances.
         for (i in 0..10) {
             val y = yFor(i / 10f)
@@ -106,8 +107,8 @@ class VerticalSlider(ctx: Context) : View(ctx) {
             canvas.drawText("B", cx - 17 * density, y - 4 * density, markPaint)
         }
 
-        thumb.color = if (isEnabled) Ui.ACCENT else 0xFF777777.toInt()
-        canvas.drawCircle(cx, yFor(fraction), 18 * density, thumb)
+        thumb.color = if (isEnabled) 0xFFFFFFFF.toInt() else 0xFF777777.toInt()
+        canvas.drawRoundRect(cx - 22 * density, thumbY - 14 * density, cx + 22 * density, thumbY + 14 * density, 14 * density, 14 * density, thumb)
         if (isEnabled) canvas.drawText(distanceText(fraction), cx, yFor(fraction) + 3.5f * density, thumbText)
     }
 

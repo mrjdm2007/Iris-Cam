@@ -213,6 +213,7 @@ class ZoomSlider(ctx: Context) : View(ctx) {
         val cy = h * 0.66f
         c.drawRoundRect(0f, 0f, w, h, 14 * d, 14 * d, bg)
         c.drawLine(pad, cy, w - pad, cy, track)
+            c.drawLine(pad, cy, xFor(frac(zoom)), cy, Paint(track).apply { color = 0xFF3B7DF6.toInt() })
         var labelEnd = 0f // right edge of the last number drawn
         for (z in ticks) {
             if (z < minZ - 0.01f || z > maxZ + 0.01f) continue
@@ -237,7 +238,8 @@ class ZoomSlider(ctx: Context) : View(ctx) {
             c.drawText("B", x, h - 2 * d, mark)
         }
         thumb.color = if (isEnabled) Ui.ACCENT else 0xFF777777.toInt()
-        c.drawCircle(xFor(frac(zoom)), cy, 11 * d, thumb)
+        thumb.color = 0xFFFFFFFF.toInt()
+        c.drawRoundRect(xFor(frac(zoom)) - 13 * d, cy - 10 * d, xFor(frac(zoom)) + 13 * d, cy + 10 * d, 10 * d, 10 * d, thumb)
         if (isEnabled) {
             thumb.color = 0xFFFFF1CC.toInt()
             c.drawCircle(xFor(frac(zoom)), cy, 4 * d, thumb)

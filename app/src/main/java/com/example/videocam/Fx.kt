@@ -39,9 +39,37 @@ object Fx {
     }
 
     fun tint(s: SeekBar) {
-        s.progressTintList = ColorStateList.valueOf(Ui.ACCENT)
-        s.thumbTintList = ColorStateList.valueOf(Ui.ACCENT)
-        s.progressBackgroundTintList = ColorStateList.valueOf(Ui.STROKE)
+        val d = s.resources.displayMetrics.density
+        fun pill(color: Int, w: Int, h: Int) = android.graphics.drawable.GradientDrawable().apply {
+            setColor(color); cornerRadius = 50 * d; setSize((w * d).toInt(), (h * d).toInt())
+        }
+        val bar = android.graphics.drawable.LayerDrawable(arrayOf(
+            pill(0xFF3A3A3C.toInt(), 0, 6),
+            android.graphics.drawable.ClipDrawable(pill(0xFF3B7DF6.toInt(), 0, 6), android.view.Gravity.LEFT, 1)
+        ))
+        bar.setId(0, android.R.id.background); bar.setId(1, android.R.id.progress)
+        for (i in 0..1) { bar.setLayerHeight(i, (6 * d).toInt()); bar.setLayerGravity(i, android.view.Gravity.CENTER_VERTICAL) }
+        val level = s.progress
+        s.progressDrawable = bar
+        s.progress = 0; s.progress = level
+        s.thumb = pill(0xFFFFFFFF.toInt(), 22, 18)
+        s.splitTrack = false
+    }
+
+    /** Same look for framework switches. */
+    fun style(s: android.widget.Switch) {
+        val d = s.resources.displayMetrics.density
+        fun pill(color: Int, w: Int, h: Int) = android.graphics.drawable.GradientDrawable().apply {
+            setColor(color); cornerRadius = 50 * d; setSize((w * d).toInt(), (h * d).toInt())
+        }
+        s.thumbTintList = null; s.trackTintList = null
+        s.thumbDrawable = android.graphics.drawable.InsetDrawable(pill(0xFFFFFFFF.toInt(), 30, 26), (3 * d).toInt())
+        s.trackDrawable = android.graphics.drawable.StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_checked), pill(0xFF3B7DF6.toInt(), 68, 32))
+            addState(intArrayOf(), pill(0xFF3A3A3C.toInt(), 68, 32))
+        }
+        s.showText = false
+        s.switchMinWidth = (68 * d).toInt()
     }
 
     /** An on/off switch whose knob slides. */
@@ -65,10 +93,13 @@ object Fx {
 
         override fun onDraw(c: Canvas) {
             val h = height.toFloat()
-            paint.color = android.animation.ArgbEvaluator().evaluate(at, Ui.STROKE, Ui.ACCENT) as Int
+            paint.color = android.animation.ArgbEvaluator().evaluate(at, 0xFF3A3A3C.toInt(), 0xFF3B7DF6.toInt()) as Int
             c.drawRoundRect(0f, 0f, width.toFloat(), h, h / 2, h / 2, paint)
-            paint.color = if (on) Ui.ON_ACCENT else Ui.TEXT
-            c.drawCircle(h / 2 + at * (width - h), h / 2, h * (0.30f + 0.08f * at), paint)
+            val gap = h * 0.1f
+            val knob = width * 0.58f
+            val x = gap + at * (width - knob - 2 * gap)
+            paint.color = 0xFFFFFFFF.toInt()
+            c.drawRoundRect(x, gap, x + knob, h - gap, h / 2, h / 2, paint)
         }
     }
 }

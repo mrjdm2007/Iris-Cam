@@ -448,7 +448,7 @@ data class Config(
         .put("gentleExposure", gentleExposure)
         .put("smartFocus", smartFocus)
         .put("smartFocusSec", smartFocusSec)
-        .put("portraitSmart", portraitSmart)
+        .put("portraitSmart2", portraitSmart)
         .put("eyeRadialBlur", eyeRadialBlur)
         .put("bgToneLevel", bgToneLevel)
         .put("highlightRollOff", highlightRollOff)
@@ -638,7 +638,7 @@ data class Config(
                 gentleExposure = o.optBoolean("gentleExposure", d.gentleExposure) && o.optInt("antiband", d.antiband) in 1..2,
                 smartFocus = o.optInt("smartFocus", 0),
                 smartFocusSec = o.optInt("smartFocusSec", 2),
-                portraitSmart = o.optBoolean("portraitSmart", d.portraitSmart),
+                portraitSmart = o.optBoolean("portraitSmart2", d.portraitSmart),
                 eyeRadialBlur = o.optBoolean("eyeRadialBlur", false),
                 bgToneLevel = o.optInt("bgToneLevel", 0).coerceIn(0, 3),
                 highlightRollOff = o.optInt("highlightRollOff", 0).coerceIn(0, 2),

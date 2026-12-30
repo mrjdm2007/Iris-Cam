@@ -2538,7 +2538,7 @@ class CameraController(
         effMode() == 1 -> ImageFormat.RAW_SENSOR
         // JPEG_R must be saved byte-for-byte to preserve its gain map. If a pixel filter
         // is selected, use ordinary JPEG so the requested look is actually rendered.
-        cfg.photoFormat == 3 && ultraHdrAvailable && !cfg.fastMovingObjects &&
+        cfg.photoFormat == 3 && gainMapOn && ultraHdrAvailable && !cfg.fastMovingObjects &&
             (cfg.sensorOutput || (cfg.filterId == 0 && cfg.logId == 0 && !cfg.backgroundColorShiftEnabled &&
                 (cfg.photoContrastByLens[cfg.cameraId] ?: cfg.photoContrast).coerceIn(0, 100) == 0 &&
                 cfg.rgbRed == 100 && cfg.rgbGreen == 100 && cfg.rgbBlue == 100)) &&
@@ -3288,7 +3288,7 @@ class CameraController(
         }
         try {
             val fmt = if (buffered != null) ImageFormat.JPEG else captureFormat()
-            if (buffered == null && cfg.photoFormat == 3 && ultraHdrAvailable && !cfg.fastMovingObjects && fmt != ImageFormat.JPEG_R) {
+            if (buffered == null && gainMapOn && cfg.photoFormat == 3 && ultraHdrAvailable && !cfg.fastMovingObjects && fmt != ImageFormat.JPEG_R) {
                 handler.post { ui.onMessage("Photo processing is active; using standard JPEG for this shot instead of native Ultra HDR.") }
             }
             val plan = scenePlan()
@@ -3733,7 +3733,7 @@ class CameraController(
             val base = if (SmartName.on(tv.context)) SmartName.build(tv.context, SmartName.mode(cfg)) else "IMG_${stamp}_L${sh.lens}"
             if (Build.VERSION.SDK_INT >= 34 && sh.format == ImageFormat.JPEG_R && !needsPixelWork(sh)) {
                 // Nothing to render into the picture: keep the camera's native Ultra HDR file untouched.
-                saved = saveBytes(sh.jpegs.first(), "$base.jpg", sh)
+                saved = saveBytes(sh.jpegs.first(), "$base.jpg", sh, exif = false) // native file stays untouched
             } else if (Build.VERSION.SDK_INT >= 34 && sh.format == ImageFormat.JPEG_R) {
                 // Looks and portrait effects are rendered into the pixels, so this shot is saved as a normal JPEG.
                 val bytes = sh.jpegs.first()
@@ -3884,12 +3884,12 @@ class CameraController(
             val baseBytes = stream.toByteArray()
             fused.bitmap.recycle()
             val gm = if (gainMapOn) fused.gainMap else null
-            val blob = if (gm != null) UltraHdr.assemble(baseBytes, gm, sh.hdrFactor) else null
+            val blob = if (gm != null) UltraHdr.assemble(withExif(baseBytes, sh), gm, sh.hdrFactor) else null
             fused.gainMap?.recycle()
-            uri = saveBytes(blob ?: baseBytes, "$base.jpg", sh)
+            uri = saveBytes(blob ?: baseBytes, "$base.jpg", sh, exif = blob == null)
             handler.post {
                 when {
-                    blob == null -> {} // saved as a normal JPEG
+                    blob == null -> if (gainMapOn) ui.onMessage("Saved without gain map: " + if (gm == null) "none was produced" else "scene range too small")
                     UltraHdr.recognised(blob) == false -> ui.onMessage("Saved, but this phone's decoder didn't report an HDR gain map")
                     else -> {} // saved: the progress pill just disappears
                 }
@@ -3945,11 +3945,11 @@ class CameraController(
         ctx.contentResolver.update(uri, v, null, null)
     }
 
-    private fun saveBytes(bytes: ByteArray, name: String, sh: Shot? = null): Uri {
+    private fun saveBytes(bytes: ByteArray, name: String, sh: Shot? = null, exif: Boolean = true): Uri {
         sh?.let { prog(it, 92) }
         val uri = newImageUri(name, "image/jpeg")
         ctx.contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
-        writeExif(uri, sh)
+        if (exif) writeExif(uri, sh)
         finishImageUri(uri)
         return uri
     }
@@ -4024,6 +4024,21 @@ class CameraController(
      * aperture, focal length (and 35 mm equivalent), exposure bias, white balance, flash, lens, picture size and GPS.
      * Values come from the capture result when it is there, otherwise from the current settings.
      */
+    private fun withExif(jpeg: ByteArray, sh: Shot): ByteArray {
+        val f = java.io.File.createTempFile("exif", ".jpg", ctx.cacheDir)
+        return try {
+            f.writeBytes(jpeg)
+            val ex = androidx.exifinterface.media.ExifInterface(f.absolutePath)
+            fillExif(ex, sh)
+            ex.saveAttributes()
+            f.readBytes()
+        } catch (_: Throwable) {
+            jpeg
+        } finally {
+            f.delete()
+        }
+    }
+
     private fun writeExif(uri: Uri, sh: Shot?) {
         try {
             ctx.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->

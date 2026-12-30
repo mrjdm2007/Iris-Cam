@@ -150,12 +150,12 @@ object SoundStudio {
                     chips.addView(Ui.text(a, name, 13f, if (on) Ui.ON_ACCENT else Ui.TEXT, bold = true).apply {
                         setPadding(dp(14), dp(10), dp(14), dp(10))
                         background = Ui.surface(a, if (on) Ui.ACCENT else Ui.TILE, 20f)
-                        setOnClickListener { previous = settings.bands.copyOf(); save(a, settings.copy(enabled = true, bands = bands.copyOf())); draw(false) }
+                        setOnClickListener { previous = settings.bands.copyOf(); save(a, settings.copy(enabled = true, bands = bands.copyOf())); rows.post { draw(false) } }
                         Ui.pressFx(this)
                     }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
                 }
                 tone.addView(android.widget.HorizontalScrollView(a).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
-                tone.addView(EqView(a, now.bands.copyOf(), previous) { previous = it.copyOf(); save(a, settings.copy(enabled = true, bands = it.copyOf())); draw(false) },
+                tone.addView(EqView(a, now.bands.copyOf(), previous) { previous = it.copyOf(); save(a, settings.copy(enabled = true, bands = it.copyOf())); rows.post { draw(false) } },
                     LinearLayout.LayoutParams(-1, dp(210)).apply { topMargin = dp(12) })
                 previous = now.bands.copyOf()
 
@@ -232,6 +232,7 @@ object SoundStudio {
         }
 
         override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (width == 0 || bottom() <= top) return false
             parent.requestDisallowInterceptTouchEvent(true)
             val i = (e.x / (width / bands.size.toFloat())).toInt().coerceIn(0, bands.size - 1)
             bands[i] = (((top + bottom()) / 2 - e.y) / ((bottom() - top) / 2) * 12f).coerceIn(-12f, 12f).roundToInt().toFloat()

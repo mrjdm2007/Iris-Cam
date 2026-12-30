@@ -1359,7 +1359,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(8)) }
         val dlgRef = arrayOfNulls<androidx.appcompat.app.AlertDialog>(1)
         val backupLook = getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("look_backup", 0)
-        box.addView(android.widget.Switch(this).apply {
+        box.addView(android.widget.Switch(this).apply { Fx.style(this);
             text = "Looks & LUT"
             setTextColor(0xFFF3F0E8.toInt())
             textSize = 15f
@@ -1412,7 +1412,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         box.addView(currentLut)
         val label = TextView(this).apply { text = "INTENSITY · " + intensity + "%"; setTextColor(0xFFF3F0E8.toInt()); textSize = 12f }
         box.addView(label)
-        box.addView(SeekBar(this).apply {
+        box.addView(SeekBar(this).apply { Fx.tint(this);
             max = 100
             progress = intensity
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -1443,7 +1443,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 textSize = 11f
             }
             box.addView(channelLabel, LinearLayout.LayoutParams(MATCH, WRAP))
-            box.addView(SeekBar(this).apply {
+            box.addView(SeekBar(this).apply { Fx.tint(this);
                 max = 200
                 progress = initial.coerceIn(0, 200)
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -1470,7 +1470,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 setTextColor(0xFFF3F0E8.toInt()); textSize = 12f; setPadding(0, dp(10), 0, 0)
             }
             box.addView(grainLabel, LinearLayout.LayoutParams(MATCH, WRAP))
-            box.addView(SeekBar(this).apply {
+            box.addView(SeekBar(this).apply { Fx.tint(this);
                 max = 100
                 progress = cfg.filmGrainPct
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -1501,7 +1501,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 setTextColor(0xFFF3F0E8.toInt()); textSize = 12f; setPadding(0, dp(10), 0, 0)
             }
             box.addView(vigLabel, LinearLayout.LayoutParams(MATCH, WRAP))
-            box.addView(SeekBar(this).apply {
+            box.addView(SeekBar(this).apply { Fx.tint(this);
                 max = 100
                 progress = cfg.vignettePct
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -1536,7 +1536,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setTextColor(Ui.BODY); textSize = 12f; setPadding(0, 0, 0, dp(10))
         }
         box.addView(note)
-        val enabled = CheckBox(this).apply { text = "Default Portrait Photo Mode"; setTextColor(0xFFF3F0E8.toInt()); isChecked = cfg.portraitPhotoModeEnabled }
+        val enabled = android.widget.Switch(this).apply { Fx.style(this); text = "Default Portrait Photo Mode"; setTextColor(0xFFF3F0E8.toInt()); isChecked = cfg.portraitPhotoModeEnabled }
         box.addView(enabled)
         enabled.setOnCheckedChangeListener { _, checked -> cfg.portraitPhotoModeEnabled = checked; cfgDirty = true }
         addBlurModeControls(box, false)
@@ -1554,7 +1554,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setTextColor(Ui.BODY); textSize = 12f; setPadding(0, 0, 0, dp(10))
         }
         box.addView(note)
-        val enabled = CheckBox(this).apply {
+        val enabled = android.widget.Switch(this).apply { Fx.style(this);
             text = "Default Bokeh Enhancement"
             setTextColor(0xFFF3F0E8.toInt())
             isChecked = cfg.bokehEnhancementEnabled
@@ -1566,7 +1566,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 setTextColor(0xFFF3F0E8.toInt()); textSize = 12f; setPadding(0, dp(10), 0, 0)
             }
             box.addView(label)
-            val seek = SeekBar(this).apply { max = 100; progress = initial }
+            val seek = SeekBar(this).apply { Fx.tint(this); max = 100; progress = initial }
             seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
                     label.text = "$title · $value%"
@@ -1619,7 +1619,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         box.addView(note)
 
-        val enabled = CheckBox(this).apply {
+        val enabled = android.widget.Switch(this).apply { Fx.style(this);
             text = "Enable Background Colour Shift"
             setTextColor(0xFFF3F0E8.toInt())
             isChecked = cfg.backgroundColorShiftEnabled
@@ -1634,7 +1634,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
 
         val hueLabel = addLabel("BACKGROUND HUE · ${cfg.backgroundHueShift}°")
-        val hueSeek = SeekBar(this).apply {
+        val hueSeek = SeekBar(this).apply { Fx.tint(this);
             max = 360
             progress = (cfg.backgroundHueShift + 180).coerceIn(0, 360)
         }
@@ -1642,7 +1642,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         box.addView(hueSeek, LinearLayout.LayoutParams(MATCH, WRAP))
 
         val satLabel = addLabel("BACKGROUND SATURATION · ${cfg.backgroundSaturation}%")
-        val satSeek = SeekBar(this).apply {
+        val satSeek = SeekBar(this).apply { Fx.tint(this);
             max = 200
             progress = cfg.backgroundSaturation.coerceIn(0, 200)
         }
@@ -1650,7 +1650,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         box.addView(satSeek, LinearLayout.LayoutParams(MATCH, WRAP))
 
         val tempLabel = addLabel("BACKGROUND TEMPERATURE · ${cfg.backgroundTemperature}")
-        val tempSeek = SeekBar(this).apply {
+        val tempSeek = SeekBar(this).apply { Fx.tint(this);
             max = 200
             progress = (cfg.backgroundTemperature + 100).coerceIn(0, 200)
         }
@@ -2529,7 +2529,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
         root.addView(focusMark, lp(dp(64), dp(64), Gravity.TOP or Gravity.START))
 
         // ----- edit layout panel -----
-        val done = chip("Done") { setEditing(false) }
+        val done = chip("Done") { setEditing(false) }.apply {
+            background = Ui.surface(context, Ui.ACCENT, 24f)
+            setTextColor(Ui.ON_ACCENT)
+        }
         val mirror = chip("Mirror left/right") { mirrorLayout() }
         val reset = chip("Reset") { resetLayout() }
         val editActions = LinearLayout(this).apply {
@@ -2545,7 +2548,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), 0, dp(8), 0)
         }
-        panelSizeSlider = SeekBar(this).apply {
+        panelSizeSlider = SeekBar(this).apply { Fx.tint(this);
             max = 75
             progress = 25 // 25..100 maps to 0.5x..2.0x; 50% is the original size.
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -3483,7 +3486,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val total = Perf.total()
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(4)) }
         val label = TextView(this).apply { setTextColor(0xFFF3F0E8.toInt()); textSize = 14f }
-        val bar = SeekBar(this).apply { max = total; progress = Perf.cores.coerceIn(0, total) }
+        val bar = SeekBar(this).apply { Fx.tint(this); max = total; progress = Perf.cores.coerceIn(0, total) }
         fun refresh() {
             label.text = if (bar.progress == 0) "AUTO · all $total cores when needed" else "${bar.progress} of $total cores"
         }
@@ -3543,11 +3546,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val amber = ColorStateList.valueOf(Ui.ACCENT)
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(8)) }
         uiItems.forEach { (key, label) ->
-            box.addView(CheckBox(this).apply {
+            box.addView(android.widget.Switch(this).apply { Fx.style(this);
                 text = label
                 textSize = 16f
                 setTextColor(Color.WHITE)
-                buttonTintList = amber // a clearly visible tick on the dark dialog
                 isChecked = key !in hidden
                 setPadding(dp(8), dp(10), dp(8), dp(10))
                 setOnCheckedChangeListener { _, on ->
@@ -3642,12 +3644,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         fun eyeSelected() = if (video) PhotoEyeBlur.videoEye else portraitEye()
         group.check(if (eyeSelected()) eye.id else if (cfg.portraitSmart) smart.id else manual.id)
         val label = TextView(this).apply { setTextColor(light); textSize = 12f; setPadding(0, dp(8), 0, 0) }
-        val bar = SeekBar(this).apply {
+        val bar = SeekBar(this).apply { Fx.tint(this);
             max = 100 // photo: 0-100%, 100% = the strongest blur (stored internally as 0-200)
             progress = if (video) cfg.portraitVideoBlur.coerceIn(0, 100) else (cfg.portraitBlurPercent / 2).coerceIn(0, 100)
         }
         val eyeLabel = TextView(this).apply { setTextColor(light); textSize = 12f; setPadding(0, dp(12), 0, 0) }
-        val eyeBar = SeekBar(this).apply {
+        val eyeBar = SeekBar(this).apply { Fx.tint(this);
             max = 200
             progress = getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("eye_blur_pct", 100)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -3878,7 +3880,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setTextColor(0xFFF3F0E8.toInt())
             textSize = 12f
         }
-        val seek = SeekBar(this).apply {
+        val seek = SeekBar(this).apply { Fx.tint(this);
             max = 200
             progress = value
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -3942,12 +3944,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
             textSize = 12f
             setPadding(0, 0, 0, dp(8))
         }
-        val noStab = CheckBox(this).apply {
+        val noStab = android.widget.Switch(this).apply { Fx.style(this);
             text = "Disable stabilization"
             setTextColor(light)
             isChecked = cfg.sensorDisableStab
         }
-        val noNr = CheckBox(this).apply {
+        val noNr = android.widget.Switch(this).apply { Fx.style(this);
             text = "Disable noise reduction"
             setTextColor(light)
             isChecked = cfg.sensorDisableNr
@@ -3991,7 +3993,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             textSize = 12f
             setPadding(0, 0, 0, dp(8))
         }
-        val check = CheckBox(this).apply {
+        val check = android.widget.Switch(this).apply { Fx.style(this);
             text = "Portrait video"
             setTextColor(light)
             isChecked = cfg.portraitVideo
@@ -4000,7 +4002,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         box.addView(check)
         addBlurModeControls(box, true) { check.isChecked = true } // the effect needs Portrait video on
         val fpsLabel = TextView(this).apply { setTextColor(light); textSize = 12f; text = "SEGMENTATION · ${cfg.segFps} fps"; setPadding(0, dp(8), 0, 0) }
-        val fpsBar = SeekBar(this).apply { max = 25; progress = cfg.segFps - 5 }
+        val fpsBar = SeekBar(this).apply { Fx.tint(this); max = 25; progress = cfg.segFps - 5 }
         fpsBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
                 cfg.segFps = value + 5
@@ -4071,7 +4073,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setTextColor(0xFFF3F0E8.toInt())
             textSize = 12f
         }
-        val seek = SeekBar(this).apply {
+        val seek = SeekBar(this).apply { Fx.tint(this);
             max = 2
             progress = start
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -4356,7 +4358,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 setTextColor(0xFFF3F0E8.toInt())
                 textSize = 12f
             }
-            val seek = SeekBar(this).apply {
+            val seek = SeekBar(this).apply { Fx.tint(this);
                 max = 200
                 progress = initial.coerceIn(0, 200)
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -4416,7 +4418,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setTextColor(0xFFF3F0E8.toInt())
             textSize = 12f
         }
-        val seek = SeekBar(this).apply {
+        val seek = SeekBar(this).apply { Fx.tint(this);
             max = 100
             progress = currentContrast
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -4474,7 +4476,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setTextColor(0xFFF3F0E8.toInt())
             textSize = 12f
         }
-        val seek = SeekBar(this).apply {
+        val seek = SeekBar(this).apply { Fx.tint(this);
             max = 100
             progress = currentContrast
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -4701,6 +4703,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     if (idle()) {
                         val on = !cam.gainMapOn
                         getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("hdr_gain_map", on).apply()
+                        if (on && cfg.photoFormat != 3 && cam.ultraHdrAvailable) toggleUltraHdr() else photoFormatChanged() // rebuilds the capture stream
                         refreshUi()
                         toast(if (on) "Ultra HDR gain map on" else "Ultra HDR gain map off")
                     }
@@ -5502,12 +5505,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
             addView(Ui.text(this@MainActivity, title, 13f, Ui.TEXT), LinearLayout.LayoutParams(0, WRAP, 1f))
             addView(number)
         }
-        val bar = SeekBar(this).apply {
+        val bar = SeekBar(this).apply { Fx.tint(this);
             max = hi - lo
             progress = value - lo
             val tint = android.content.res.ColorStateList.valueOf(Ui.ACCENT)
-            progressTintList = tint
-            thumbTintList = tint
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(b: SeekBar?, v: Int, fromUser: Boolean) {
                     number.text = show(v + lo)
@@ -5656,7 +5657,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 text = title + ": " + fmt(start)
                 setTextColor(Color.WHITE)
             }
-            val sb = SeekBar(this).apply {
+            val sb = SeekBar(this).apply { Fx.tint(this);
                 this.max = max
                 progress = start
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {

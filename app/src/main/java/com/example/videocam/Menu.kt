@@ -64,7 +64,7 @@ object Menu {
                 "Skin-tone", "Super steady", "Shadow lift", "Smart focus", "Portrait photo mode", "Colours").any { name.startsWith(it) } &&
                 !name.startsWith("Super steady direction")
             if (!isList && (value == "On" || value == "Off")) {
-                line.addView(Switch(a).apply {
+                line.addView(android.widget.Switch(a).apply { Fx.style(this);
                     isChecked = value == "On"
                     isClickable = false // the whole row is the switch
                 })

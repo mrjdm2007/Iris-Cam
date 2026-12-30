@@ -1051,7 +1051,7 @@ object Mertens {
         var gain: FloatArray? = null
         var gw = 0
         var gh = 0
-        if (exposure != null && exposure.size == count && p.hdrFactor > 1.2f) {
+        if (exposure != null && exposure.size == count && p.hdrFactor > 1.04f) {
             val g = gainMap(alLuma, ghost, preview, exposure, w, h, p)
             val ds = max(1, (max(w, h) / 1024.0).roundToInt())
             if (ds > 1) {

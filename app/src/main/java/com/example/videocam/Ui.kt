@@ -251,9 +251,12 @@ object Ui {
     }
 
     fun backButton(c: android.content.Context, dialog: android.app.Dialog): android.widget.TextView =
-        text(c, "< BACK", 14f, BACK_BLUE, bold = true).apply {
-            gravity = Gravity.END // bottom right, raised clear of the screen edge
-            setPadding(dp(c, 24), dp(c, 14), dp(c, 24), dp(c, 36))
+        text(c, "\u2039  Back", 15f, TEXT, bold = true).apply {
+            gravity = Gravity.CENTER
+            val m = dp(c, 16)
+            // full-width pill, raised clear of the screen edge
+            background = android.graphics.drawable.InsetDrawable(surface(c, TILE, 26f, STROKE), m, dp(c, 8), m, dp(c, 28))
+            setPadding(m, dp(c, 22), m, dp(c, 42))
             isClickable = true
             isFocusable = true
             setOnClickListener { dialog.dismiss() }

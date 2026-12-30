@@ -78,11 +78,9 @@ class LightActivity : Activity() {
                 label.text = "${mode + 1}. ${LightingModes.all[mode].name}   (tap the screen to hide)"
             }
         }
-        fun slider(max: Int, value: Int, onChange: (Int) -> Unit) = SeekBar(this).apply {
+        fun slider(max: Int, value: Int, onChange: (Int) -> Unit) = SeekBar(this).apply { Fx.tint(this);
             this.max = max
             progress = value
-            progressTintList = android.content.res.ColorStateList.valueOf(Ui.ACCENT)
-            thumbTintList = android.content.res.ColorStateList.valueOf(Ui.ACCENT)
             setPadding((8 * dp).toInt(), (6 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt())
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar, v: Int, byUser: Boolean) { onChange(v); apply() }

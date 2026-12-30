@@ -24,16 +24,16 @@ data class AudioSettings(
  */
 class AudioDsp(private val rate: Int) {
     companion object {
-        val FREQS = intArrayOf(31, 50, 80, 125, 200, 315, 500, 800, 1250, 2000, 3150, 5000, 8000, 10000, 12500, 16000)
+        val FREQS = intArrayOf(63, 125, 250, 500, 1000, 2000, 4000, 8000)
 
         val PRESETS: List<Pair<String, FloatArray>> = listOf(
-            "Flat" to FloatArray(16),
-            "Voice / interview" to floatArrayOf(-12f, -9f, -5f, -2f, -1f, -1f, 0f, 1f, 2f, 3f, 3f, 2f, 0f, -1f, -2f, -3f),
-            "Warm podcast" to floatArrayOf(-8f, -4f, 0f, 2f, 3f, 1f, -1f, -1f, 0f, 1f, 2f, 2f, 1f, 0f, 0f, -1f),
-            "Music" to floatArrayOf(2f, 3f, 3f, 2f, 0f, -1f, -1f, 0f, 0f, 1f, 1f, 2f, 3f, 3f, 2f, 1f),
-            "Outdoor / wind cut" to floatArrayOf(-12f, -12f, -10f, -7f, -3f, -1f, 0f, 0f, 1f, 2f, 2f, 1f, 0f, 0f, -1f, -2f),
-            "Bright" to floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 1f, 1f, 2f, 3f, 4f, 4f, 3f, 3f),
-            "Bass boost" to floatArrayOf(5f, 6f, 5f, 4f, 2f, 1f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+            "Flat" to FloatArray(8),
+            "Voice / interview" to floatArrayOf(-9f, -2f, -1f, 0f, 2f, 3f, 2f, 0f),
+            "Warm podcast" to floatArrayOf(-4f, 2f, 1f, -1f, 0f, 1f, 2f, 1f),
+            "Music" to floatArrayOf(3f, 2f, -1f, -1f, 0f, 1f, 2f, 3f),
+            "Outdoor / wind cut" to floatArrayOf(-12f, -7f, -1f, 0f, 1f, 2f, 1f, 0f),
+            "Bright" to floatArrayOf(0f, 0f, 0f, 0f, 1f, 1f, 3f, 4f),
+            "Bass boost" to floatArrayOf(6f, 4f, 1f, 0f, 0f, 0f, 0f, 0f)
         )
     }
 

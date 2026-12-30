@@ -64,6 +64,7 @@ object BlurPreviewPage {
         header.addView(Ui.text(a, "‹", 30f, Ui.TEXT).apply {
             gravity = Gravity.CENTER
             contentDescription = "Back"
+            background = Ui.surface(a, Ui.TILE, 24f, Ui.STROKE)
             setOnClickListener { dlg.dismiss() }
             Ui.pressFx(this)
         }, LinearLayout.LayoutParams(dp(48), dp(48)))
@@ -150,7 +151,7 @@ object BlurPreviewPage {
         fun button(label: String, fill: Int, colour: Int, action: () -> Unit) = Ui.text(a, label, 14f, colour, bold = true).apply {
             gravity = Gravity.CENTER
             minimumHeight = dp(48)
-            background = Ui.surface(a, fill, 16f, Ui.STROKE)
+            background = Ui.surface(a, fill, 24f, Ui.STROKE)
             setOnClickListener { action() }
             Ui.pressFx(this)
         }
