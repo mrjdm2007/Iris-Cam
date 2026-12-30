@@ -2103,6 +2103,7 @@ class CameraController(
 
     private fun portraitTargetPct(): Float {
         if (!portraitGateOpen()) return 0f
+        if (PhotoEyeBlur.videoEye) return 0f // eye radial blur replaces the background blur
         if (!cfg.portraitSmart) return if (faceCountNow() > 2) 0f else cfg.portraitVideoBlur.coerceIn(0, 100).toFloat()
         return smartTargetPct()
     }
@@ -3531,6 +3532,9 @@ class CameraController(
     @Volatile private var eyeNx = -1f
     @Volatile private var eyeNy = 0f
     @Volatile private var eyeAtMs = 0L
+    /** The eye seen in the last few seconds as view fractions, or null (for the dialog's preview). */
+    fun lastEye(): FloatArray? = if (eyeNx >= 0f && SystemClock.elapsedRealtime() - eyeAtMs < 3000L) floatArrayOf(eyeNx, eyeNy) else null
+
     fun noteEye(x: Float, y: Float) {
         eyeNx = x; eyeNy = y; eyeAtMs = SystemClock.elapsedRealtime()
         // portrait video: the recorder wants y going up; x < 0 means no confirmed person

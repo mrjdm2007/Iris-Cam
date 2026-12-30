@@ -28,6 +28,35 @@ import kotlin.math.pow
 object PhotoEyeBlur {
     /** User's intensity for photo and video: 0 = off, 1 = the standard look, 2 = double. */
     @Volatile var amount = 1f
+    /** Portrait video: eye radial blur is the chosen effect, instead of background blur. */
+    @Volatile var videoEye = false
+    /** Transition sliders, 0..100: how gradual the change from sharp to blurred is. */
+    @Volatile var eyeTransition = 50
+    @Volatile var bgTransition = 0
+
+    /** Video / preview: distance from the eye (fraction of the frame) where the blur starts and where it is full. */
+    const val EYE_START = 0.07f
+    fun eyeEnd() = EYE_START + 0.2f + eyeTransition / 100f * 0.8f
+    fun eyeWeight(r: Float) = smooth(EYE_START, eyeEnd(), r)
+
+    /** Softens a subject mask (0..1) in place with a box blur; [bgTransition] 0 leaves it untouched. */
+    fun soften(mask: FloatArray, w: Int, h: Int) {
+        val rad = (bgTransition / 100f * 0.03f * max(w, h)).toInt()
+        if (rad < 1) return
+        val tmp = FloatArray(mask.size)
+        fun pass(src: FloatArray, dst: FloatArray, lines: Int, len: Int, step: Int, stride: Int) {
+            for (l in 0 until lines) {
+                var sum = 0f
+                for (i in -rad..rad) sum += src[l * stride + i.coerceIn(0, len - 1) * step]
+                for (i in 0 until len) {
+                    dst[l * stride + i * step] = sum / (2 * rad + 1)
+                    sum += src[l * stride + (i + rad + 1).coerceAtMost(len - 1) * step] - src[l * stride + (i - rad).coerceAtLeast(0) * step]
+                }
+            }
+        }
+        pass(mask, tmp, h, w, 1, w)
+        pass(tmp, mask, w, h, w, 1)
+    }
 
     private fun smooth(e0: Float, e1: Float, v: Float): Float {
         val t = ((v - e0) / (e1 - e0)).coerceIn(0f, 1f)
@@ -90,12 +119,12 @@ object PhotoEyeBlur {
         val w = src.width.toFloat(); val h = src.height.toFloat()
         val cx = ex.coerceIn(0f, 1f) * w; val cy = ey.coerceIn(0f, 1f) * h
         val maxD = max(max(hypot(cx, cy), hypot(w - cx, cy)), max(hypot(cx, h - cy), hypot(w - cx, h - cy)))
-        val inner = (faceW * w * 0.7f / maxD).coerceIn(0f, 0.4f) // the whole face stays sharp
+        val inner = (faceW * w * 0.5f / maxD).coerceIn(0f, 0.3f) // the face stays mostly sharp
         // copy factor, box radius, where the level starts and where it is fully in. Many small, overlapping
         // steps in blur size, so the change reads as one continuous gradient
         val levels = listOf(
-            floatArrayOf(2f, 1f, 0.06f, 0.46f), floatArrayOf(2f, 2f, 0.14f, 0.56f), floatArrayOf(4f, 2f, 0.24f, 0.66f),
-            floatArrayOf(4f, 3f, 0.34f, 0.78f), floatArrayOf(8f, 2f, 0.44f, 0.90f), floatArrayOf(8f, 3f, 0.54f, 1.0f)
+            floatArrayOf(2f, 1f, 0.04f, 0.44f), floatArrayOf(2f, 2f, 0.11f, 0.53f), floatArrayOf(4f, 2f, 0.21f, 0.63f),
+            floatArrayOf(4f, 3f, 0.31f, 0.75f), floatArrayOf(8f, 2f, 0.42f, 0.88f), floatArrayOf(8f, 3f, 0.53f, 1.0f)
         )
         val scale = max(1f, max(src.width, src.height) / 4000f)
         // all copies come from the sharp picture, before it is drawn on
@@ -115,8 +144,10 @@ object PhotoEyeBlur {
         val out = if (src.isMutable) src else src.copy(src.config ?: Bitmap.Config.ARGB_8888, true) ?: return null
         val canvas = Canvas(out)
         copies.forEachIndexed { i, copy ->
-            val from = max(levels[i][2], inner + 0.03f * i)
-            val to = max(levels[i][3], from + 0.35f)
+            val stretch = 0.4f + eyeTransition / 100f * 1.2f // 1.0 at the middle of the slider
+            val base = max(0.04f, inner)
+            val from = base + (levels[i][2] - 0.04f) * stretch + 0.02f * i
+            val to = from + (levels[i][3] - levels[i][2]) * stretch
             val picture = BitmapShader(copy, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
             picture.setLocalMatrix(Matrix().apply { setScale(w / copy.width, h / copy.height) })
             // an S-curve sampled finely: no visible ring where a level begins or ends

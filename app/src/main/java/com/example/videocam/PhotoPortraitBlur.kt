@@ -109,6 +109,7 @@ object PhotoPortraitBlur {
                 }
             }
             if (!refined) feather(mask, mw, mh) // refined mattes keep their strands: no extra blur
+            if (PhotoEyeBlur.bgTransition > 0) { PhotoEyeBlur.soften(mask, mw, mh); hi = null } // Transition slider
             // Prefer a full-resolution GPU blur; retain the original CPU resize fallback.
             val downsample = (100 - (amount * 0.36f)).roundToInt().coerceIn(6, 100)
             // radius in pixels of the FULL picture: ~0.6% of the long side at 40%, ~1.2% at 100%, ~2.2% at 200% (it used to be 1-4 px, invisible on a 12 MP photo)

@@ -2606,6 +2606,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
         PhotoEyeBlur.amount = getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("eye_blur_pct", 100) / 100f
+        PhotoEyeBlur.videoEye = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("portrait_video_eye", false)
+        PhotoEyeBlur.eyeTransition = getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("eye_transition", 50)
+        PhotoEyeBlur.bgTransition = getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("bg_transition", 0)
         setContentView(root)
         Ui.applyPressFx(root)
         root.post { showFirstRunGuidePrompt() }
@@ -3615,7 +3618,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     // ---------- portrait blur: Smart / Manual ----------
 
     /** Smart blur / Manual radio choice plus the fixed amount for Manual. [video] picks the 0-100 video amount or the 0-200 photo amount. */
-    private fun addBlurModeControls(box: LinearLayout, video: Boolean) {
+    private fun addBlurModeControls(box: LinearLayout, video: Boolean, eyePicked: () -> Unit = {}) {
         val light = 0xFFF3F0E8.toInt()
         val group = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
         val smart = RadioButton(this).apply {
@@ -3632,11 +3635,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         group.addView(manual)
         val eye = RadioButton(this).apply {
             id = View.generateViewId()
-            text = "Eye radial blur: automatic, centred on the eye autofocus box"
+            text = if (video) "Eye radial blur: centred on the eye, no background blur" else "Eye radial blur: automatic, centred on the eye autofocus box"
             setTextColor(light)
         }
-        if (!video) group.addView(eye)
-        group.check(if (!video && portraitEye()) eye.id else if (cfg.portraitSmart) smart.id else manual.id)
+        group.addView(eye)
+        fun eyeSelected() = if (video) PhotoEyeBlur.videoEye else portraitEye()
+        group.check(if (eyeSelected()) eye.id else if (cfg.portraitSmart) smart.id else manual.id)
         val label = TextView(this).apply { setTextColor(light); textSize = 12f; setPadding(0, dp(8), 0, 0) }
         val bar = SeekBar(this).apply {
             max = 100 // photo: 0-100%, 100% = the strongest blur (stored internally as 0-200)
@@ -3658,16 +3662,117 @@ class MainActivity : Activity(), CameraController.Callbacks {
             })
         }
         eyeLabel.text = "EYE RADIAL BLUR INTENSITY · ${eyeBar.progress}%"
+        // Transition slider + preview (green = what gets blurred), for whichever effect is picked
+        val transLabel = TextView(this).apply { setTextColor(light); textSize = 12f; setPadding(0, dp(12), 0, 0) }
+        val transBar = SeekBar(this).apply { max = 100 }
+        val note = TextView(this).apply { setTextColor(Ui.BODY); textSize = 12f; setPadding(0, dp(8), 0, dp(4)) }
+        val shot = ImageView(this).apply { adjustViewBounds = true }
+        // Live preview at 540p: one thread paints the green, another keeps finding the eye / subject
+        var alive = false // main thread only
+        val painting = java.util.concurrent.atomic.AtomicBoolean(false)
+        val finding = java.util.concurrent.atomic.AtomicBoolean(false)
+        var painter: java.util.concurrent.ExecutorService? = null
+        var finder: java.util.concurrent.ExecutorService? = null
+        val eyeAt = java.util.concurrent.atomic.AtomicReference(cam.lastEye() ?: floatArrayOf(0.5f, 0.4f))
+        val subject = java.util.concurrent.atomic.AtomicReference<CutoutCache.Cutout?>(null)
+        val searched = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun tint(f: Bitmap, eyeOn: Boolean): Bitmap {
+            val w = f.width; val h = f.height
+            val px = IntArray(w * h); f.getPixels(px, 0, w, 0, 0, w, h)
+            val eye = eyeAt.get()
+            val cut = subject.get()
+            val mask = if (eyeOn) null else cut?.mask?.copyOf()?.also { PhotoEyeBlur.soften(it, cut.w, cut.h) }
+            for (y in 0 until h) for (x in 0 until w) {
+                val a = if (eyeOn) {
+                    PhotoEyeBlur.eyeWeight(kotlin.math.hypot(x.toFloat() / w - eye[0], y.toFloat() / h - eye[1]))
+                } else if (mask != null && cut != null) {
+                    1f - ((mask[(y * cut.h / h) * cut.w + x * cut.w / w] - 0.05f) / 0.9f).coerceIn(0f, 1f)
+                } else 0f
+                if (a <= 0f) continue
+                val k = a * 0.65f
+                val c = px[y * w + x]
+                px[y * w + x] = Color.rgb((Color.red(c) * (1 - k)).toInt(), (Color.green(c) * (1 - k) + 255 * k).toInt(), (Color.blue(c) * (1 - k)).toInt())
+            }
+            return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+        }
+        val tick = object : Runnable {
+            override fun run() {
+                if (!alive) return
+                ui.postDelayed(this, 66L) // about 15 pictures a second
+                if (!tv.isAvailable || tv.width <= 0 || tv.height <= 0 || painting.get()) return
+                val short = minOf(tv.width, tv.height)
+                val frame = runCatching {
+                    Bitmap.createBitmap(540 * tv.width / short, 540 * tv.height / short, Bitmap.Config.ARGB_8888).also { PreviewGrab.fill(tv, it) }
+                }.getOrNull() ?: return
+                val eyeOn = if (video) PhotoEyeBlur.videoEye else portraitEye()
+                if (finding.compareAndSet(false, true)) {
+                    val copy = frame.copy(Bitmap.Config.ARGB_8888, false)
+                    finder?.execute {
+                        runCatching {
+                            if (eyeOn) PhotoEyeBlur.findEye(copy, eyeAt.get())?.let { eyeAt.set(it) }
+                            else { subject.set(CutoutCache.segmentSubject(copy)); searched.set(true) }
+                        }
+                        finding.set(false)
+                    }
+                }
+                painting.set(true)
+                painter?.execute {
+                    val out = runCatching { tint(frame, eyeOn) }.getOrNull()
+                    ui.post {
+                        if (alive && out != null) {
+                            shot.setImageBitmap(out)
+                            note.text = if (!eyeOn && subject.get() == null) (if (searched.get()) "Live preview: no subject found" else "Live preview: finding the subject…") else "Green = blurred"
+                        }
+                        painting.set(false)
+                    }
+                }
+            }
+        }
+        shot.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) {
+                if (alive) return
+                alive = true
+                painter = java.util.concurrent.Executors.newSingleThreadExecutor()
+                finder = java.util.concurrent.Executors.newSingleThreadExecutor()
+                painting.set(false); finding.set(false)
+                ui.post(tick)
+            }
+            override fun onViewDetachedFromWindow(view: View) {
+                alive = false
+                ui.removeCallbacks(tick)
+                painter?.shutdown(); finder?.shutdown()
+            }
+        })
+        transBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
+                val eyeOn = if (video) PhotoEyeBlur.videoEye else portraitEye()
+                transLabel.text = "TRANSITION · $value"
+                if (!fromUser) return
+                if (eyeOn) PhotoEyeBlur.eyeTransition = value else PhotoEyeBlur.bgTransition = value
+                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt(if (eyeOn) "eye_transition" else "bg_transition", value).apply()
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
         fun refresh() {
             val v = bar.progress
-            // photo: only with Eye radial blur selected; portrait video always has it
-            eyeLabel.visibility = if (video || portraitEye()) View.VISIBLE else View.GONE
+            transBar.progress = if (if (video) PhotoEyeBlur.videoEye else portraitEye()) PhotoEyeBlur.eyeTransition else PhotoEyeBlur.bgTransition
+            transLabel.text = "TRANSITION · ${transBar.progress}"
+            // one effect at a time: Eye radial blur shows only its intensity, the others only the amount
+            val eyeOn = eyeSelected()
+            eyeLabel.visibility = if (eyeOn) View.VISIBLE else View.GONE
             eyeBar.visibility = eyeLabel.visibility
-            label.text = if (!video && portraitEye()) "MANUAL AMOUNT · not used by Eye radial blur" else if (cfg.portraitSmart) "MANUAL AMOUNT · off while Smart blur is on" else "MANUAL AMOUNT · $v%"
-            bar.isEnabled = !cfg.portraitSmart && (video || !portraitEye())
+            label.visibility = if (eyeOn) View.GONE else View.VISIBLE
+            bar.visibility = label.visibility
+            label.text = if (cfg.portraitSmart) "MANUAL AMOUNT · off while Smart blur is on" else "MANUAL AMOUNT · $v%"
+            bar.isEnabled = !cfg.portraitSmart
         }
         group.setOnCheckedChangeListener { _, id ->
-            if (!video) {
+            if (video) {
+                PhotoEyeBlur.videoEye = id == eye.id
+                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("portrait_video_eye", id == eye.id).apply()
+                if (id == eye.id) eyePicked()
+            } else {
                 val e = getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("portrait_eye", id == eye.id)
                 if (id == eye.id) { e; cfg.eyeRadialBlur = false }
                 e.apply()
@@ -3690,6 +3795,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
         box.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP))
         box.addView(eyeLabel)
         box.addView(eyeBar, LinearLayout.LayoutParams(MATCH, WRAP))
+        box.addView(note)
+        box.addView(shot, LinearLayout.LayoutParams(MATCH, dp(360)))
+        box.addView(transLabel)
+        box.addView(transBar, LinearLayout.LayoutParams(MATCH, WRAP))
         refresh()
     }
 
@@ -3936,7 +4045,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setPadding(dp(20), dp(8), dp(20), dp(4))
         }
         val info = TextView(this).apply {
-            text = "Background blur in the recorded video (the PORTRAIT button does the same). Smart blur follows the " +
+            text = "Portrait effect in the recorded video (the PORTRAIT button does the same). Pick one: Smart or Manual " +
+                "background blur, or Eye radial blur. Smart blur follows the " +
                 "distance on the focus slider: 0% at 5 m or further, rising to 16% at 2 m and closer. Max 16% on the main lens, " +
                 "10.7% on the telephoto, 0% on the 0.5x ultrawide, up to 11% on the selfie camera, 0% with more than 2 faces. " +
                 "Manual keeps the blur at the amount you set. It starts only when a face is detected and rolls in and out over " +
@@ -3947,13 +4057,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setPadding(0, 0, 0, dp(8))
         }
         val check = CheckBox(this).apply {
-            text = "Portrait video (background blur)"
+            text = "Portrait video"
             setTextColor(light)
             isChecked = cfg.portraitVideo
         }
         box.addView(info)
         box.addView(check)
-        addBlurModeControls(box, true)
+        addBlurModeControls(box, true) { check.isChecked = true } // the effect needs Portrait video on
         val fpsLabel = TextView(this).apply { setTextColor(light); textSize = 12f; text = "SEGMENTATION · ${cfg.segFps} fps"; setPadding(0, dp(8), 0, 0) }
         val fpsBar = SeekBar(this).apply { max = 25; progress = cfg.segFps - 5 }
         fpsBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -6459,7 +6569,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // Face / eye AF only while the focus slider is 40-90% from macro towards infinity (so none for macro or landscapes),
         // none while FOCUS LOCK holds the lens, and none in 1080p 60 portrait video.
         val noScan = cam.afLocked || !hasWindowFocus() || (cfg.mode == 0 && (cam.portraitHeavy() || cam.superSteadyActive()))
-        val videoEyeBlur = cfg.mode == 0 && PhotoEyeBlur.amount > 0f && cam.portraitVideoActive()
+        val videoEyeBlur = cfg.mode == 0 && PhotoEyeBlur.videoEye && PhotoEyeBlur.amount > 0f && cam.portraitVideoActive()
         if ((!cfg.faceAf && !videoEyeBlur && !(cfg.mode == 1 && portraitEye())) || cam.manualFocus || !tv.isAvailable || tv.width <= 0 || vertical || noScan) {
             cam.mlFaceCount = 0
             eyeView.hide()
