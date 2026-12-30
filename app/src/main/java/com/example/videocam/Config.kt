@@ -588,7 +588,7 @@ data class Config(
                 upscale = o.optBoolean("upscale", d.upscale),
                 upscaleMp = o.optInt("upscaleMp", d.upscaleMp).coerceIn(16, 36),
                 // v26: Auto Enhance became the default; installs still on the old "Off" default move to it once
-                enhanceMode = o.optInt("enhanceMode", d.enhanceMode).let { if (oldVersion < 26 && it == 0) 1 else it }.coerceIn(0, 3),
+                enhanceMode = o.optInt("enhanceMode", d.enhanceMode).let { if (oldVersion < 26 && it == 0) 1 else it }.coerceIn(0, 4),
                 videoEnhance = o.optInt("videoEnhance", d.videoEnhance).let { if (oldVersion < 27 && it == 0) 1 else it }.coerceIn(0, 2),
                 enhanceStrength = o.optInt("enhanceStrength", d.enhanceStrength).coerceIn(10, 100),
                 enhanceShadows = o.optInt("enhanceShadows", d.enhanceShadows).coerceIn(-50, 50),

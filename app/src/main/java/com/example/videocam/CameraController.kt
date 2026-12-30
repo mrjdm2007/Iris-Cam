@@ -3581,7 +3581,9 @@ class CameraController(
         // colour enhancement corrects the photo before any look; a LOG picture is meant to stay flat
         if (sh.enhanceMode > 0 && sh.logId == 0 && !sh.bw && !rawMonoDone) {
             try {
-                val better = Enhance.apply(AiModels.ctx, out, sh.enhanceMode, sh.enhanceStrength, sh.enhanceTune, sh.iso)
+                val better = Enhance.apply(AiModels.ctx, out, sh.enhanceMode, sh.enhanceStrength, sh.enhanceTune, sh.iso,
+                    // HDR photos that already had shadow lift are not lifted twice
+                    !(sh.hdr && AiModels.ctx.getSharedPreferences("iris_ui", 0).getInt("zerodce3", ZeroDce.DEFAULT_PCT) > 0))
                 if (better !== out) { out.recycle(); out = better }
             } catch (t: Throwable) {
                 Log.w("IrisCam", "Colour enhancement failed", t)

@@ -17,6 +17,46 @@ object EnhanceCore {
 
     private fun luma(r: Float, g: Float, b: Float) = 0.2126f * r + 0.7152f * g + 0.0722f * b
 
+    /** Finishes a LUT (in place): richer muted colours, calmer skin, shadows never pulled down. */
+    fun vivid(lut: FloatArray, n: Int = N): FloatArray {
+        for (node in 0 until n * n * n) {
+            val r = (node % n) / (n - 1f)
+            val g = (node / n % n) / (n - 1f)
+            val b = (node / (n * n)) / (n - 1f)
+            val i = node * 3
+            var nr = lut[i]; var ng = lut[i + 1]; var nb = lut[i + 2]
+            val before = luma(r, g, b)
+            val after = luma(nr, ng, nb)
+            // gentle toe: give back whatever the model took from dark tones
+            if (before < 0.3f && after < before) {
+                val back = (before - after) * (1f - before / 0.3f)
+                nr += back; ng += back; nb += back
+            }
+            val y = luma(nr, ng, nb)
+            val hi = maxOf(nr, ng, nb)
+            val sat = if (hi > 0f) ((hi - minOf(nr, ng, nb)) / hi).coerceIn(0f, 1f) else 0f
+            // skin: input hues from red to orange-yellow with moderate saturation
+            val top = maxOf(r, g, b)
+            val chroma = top - minOf(r, g, b)
+            var skin = 0f
+            if (top == r && g >= b && chroma > 0.02f) {
+                val hue = 60f * (g - b) / chroma
+                val s = chroma / top
+                skin = (1f - kotlin.math.abs(hue - 25f) / 30f).coerceIn(0f, 1f) * ((0.75f - s) / 0.2f).coerceIn(0f, 1f)
+            }
+            val boost = 1f + 0.22f * (1f - sat) * (1f - skin)
+            val keep = 0.5f * skin // skin goes half way back to the captured colour, at the new brightness
+            fun finish(c: Float, src: Float): Float {
+                val rich = y + (c - y) * boost
+                return (rich + (y + (src - before) - rich) * keep).coerceIn(0f, 1f)
+            }
+            lut[i] = finish(nr, r)
+            lut[i + 1] = finish(ng, g)
+            lut[i + 2] = finish(nb, b)
+        }
+        return lut
+    }
+
     /** [px] = ARGB pixels of a thumbnail. */
     fun autoLut(px: IntArray, shadows: Float = 0f, contrast: Float = 0f, colour: Float = 0f, warmth: Float = 0f, n: Int = N): FloatArray {
         val hist = IntArray(256)

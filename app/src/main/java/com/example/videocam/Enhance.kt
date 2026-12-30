@@ -9,7 +9,8 @@ object Enhance {
     const val AUTO = 1
     const val AI = 2
     const val RICH = 3
-    val NAMES = listOf("Off", "Auto Enhance", "AI Enhance", "Rich Colour")
+    const val PRO = 4
+    val NAMES = listOf("Off", "Auto Enhance", "AI Enhance", "Rich Colour", "AI Shadows + Colour")
 
     private var model: EnhanceCore.Model? = null
 
@@ -33,9 +34,34 @@ object Enhance {
         return px
     }
 
+    /**
+     * Pass 1: Zero-DCE sees a 512x512 copy; its gain map lifts only the shadows of the full photo (gain is never
+     * below 1, so nothing is crushed, and highlights are left alone). Pass 2: the adaptive 3D LUT model grades
+     * the lifted picture, then vibrance, skin protection and a gentle toe are folded into the same LUT.
+     */
+    private fun twoPass(ctx: Context, src: Bitmap, strength: Int, liftShadows: Boolean): Bitmap {
+        var base = src
+        if (liftShadows && ZeroDce.available()) {
+            val copy = src.copy(Bitmap.Config.ARGB_8888, true)
+            if (copy != null) {
+                if (ZeroDce.apply(copy, 0.45f * strength / 100f)) base = copy else copy.recycle()
+            }
+        }
+        return try {
+            val floats = EnhanceCore.vivid(model(ctx).lut(thumb(base, EnhanceCore.AI_SIDE)))
+            val out = CineLut.applyBitmap(base, CineLut.Data(EnhanceCore.N, floats, pure = true), strength)
+            if (base !== src && base !== out) base.recycle()
+            out
+        } catch (t: Throwable) {
+            if (base !== src) base.recycle()
+            throw t
+        }
+    }
+
     /** Returns [src] itself when there is nothing to do. */
-    fun apply(ctx: Context, src: Bitmap, mode: Int, strength: Int, tune: IntArray, iso: Int = 100): Bitmap {
+    fun apply(ctx: Context, src: Bitmap, mode: Int, strength: Int, tune: IntArray, iso: Int = 100, liftShadows: Boolean = true): Bitmap {
         if (mode == OFF || strength <= 0) return src
+        if (mode == PRO) return twoPass(ctx, src, strength, liftShadows)
         val t = FloatArray(4) { tune[it] / 50f }
         val floats = if (mode == RICH) EnhanceCore.richLut(thumb(src, 128), iso, t[0], t[1], t[2], t[3]) else if (mode == AI) model(ctx).lut(thumb(src, EnhanceCore.AI_SIDE)) else EnhanceCore.autoLut(thumb(src, 128), tune[0] / 50f, tune[1] / 50f, tune[2] / 50f, tune[3] / 50f)
         return CineLut.applyBitmap(src, CineLut.Data(EnhanceCore.N, floats, pure = true), if (mode == RICH) (strength * 100 / 70).coerceAtMost(100) else strength)

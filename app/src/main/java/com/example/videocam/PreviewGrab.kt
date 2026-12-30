@@ -53,6 +53,21 @@ object PreviewGrab {
         }
     }
 
+    /** Ask the renderer to keep frames coming, ahead of a [latest] call. */
+    fun ask(w: Int) {
+        val now = SystemClock.elapsedRealtime()
+        lastAsk = now
+        wantStamp = now
+        wantW = maxOf(wantW, w.coerceAtMost(MAX_W))
+    }
+
+    /** A copy of the newest frame read back from the renderer, or null if there is no recent one. */
+    fun latest(): Bitmap? = synchronized(lock) {
+        val c = cache
+        if (c == null || SystemClock.elapsedRealtime() - gotMs > 300L) null
+        else Bitmap.createBitmap(gw, gh, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(ByteBuffer.wrap(c)) }
+    }
+
     /** Fill [dst] with the current preview picture (same result as TextureView.getBitmap(dst), scaled to dst). */
     fun fill(tv: TextureView, dst: Bitmap) {
         val now = SystemClock.elapsedRealtime()

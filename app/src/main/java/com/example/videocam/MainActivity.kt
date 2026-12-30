@@ -171,8 +171,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    private val SWITCH_IN_MS = 170L
-    private val SWITCH_OUT_MS = 240L
+    private val SWITCH_IN_MS = 220L
+    private val SWITCH_OUT_MS = 320L
     private var swap: View? = null
     private var activityResumed = false
     private var lastSwitchMs = 0L
@@ -190,20 +190,31 @@ class MainActivity : Activity(), CameraController.Callbacks {
         return r
     }
 
+    /** Screen pixels per unit of a 4:3 sensor for a preview of this shape. */
+    private fun sensorScale(r: android.graphics.RectF): Float {
+        val long = maxOf(r.width(), r.height())
+        val aspect = long / minOf(r.width(), r.height()).coerceAtLeast(1f)
+        return long / (if (aspect >= 4f / 3f) 4f else 3f * aspect)
+    }
+
     /** Holds a blurred copy of the last picture over a mode or lens switch, then fades into the new one. */
     private fun smoothSwitch(label: String, zoomTo: Float, change: () -> Unit) {
         if (swap != null) return // one switch at a time: fast repeated taps can't stack camera restarts
         val w = tv.width
         val h = tv.height
-        val shot = if (tv.isAvailable && w > 48 && h > 48) runCatching { tv.getBitmap(w / 4, h / 4) }.getOrNull() else null
+        // the renderer's own copy of the picture first: getBitmap came out black in the screen recording
+        val shot = if (tv.isAvailable && w > 48 && h > 48)
+            (if (cam.previewGlActive) PreviewGrab.latest() else null) ?: runCatching { tv.getBitmap(w / 4, h / 4) }.getOrNull()
+        else null
         // The frozen frame sits just above the preview and *under* the controls, so the HUD never blinks out.
         // A separate clear view on top swallows taps until the switch is done.
-        val cover = FrameLayout(this)
+        val cover = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) } // no live strips around the held frame
         val blocker = View(this).apply { isClickable = true }
         fun clear() {
             root.removeView(cover)
             root.removeView(blocker)
             if (swap === cover) swap = null
+            releaseModeSwitch()
         }
         var zoomer: android.animation.ValueAnimator? = null
         val oldRect = previewRect()
@@ -232,7 +243,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 postTranslate(left.toFloat(), top.toFloat())
             }
             val image = ImageView(this).apply {
-                setBackgroundColor(Color.BLACK)
                 scaleType = ImageView.ScaleType.MATRIX
                 imageMatrix = still
                 setImageBitmap(shot)
@@ -254,6 +264,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 if (Build.VERSION.SDK_INT >= 31) setRenderEffect(android.graphics.RenderEffect.createBlurEffect(
                     dp(18).toFloat(), dp(18).toFloat(), android.graphics.Shader.TileMode.CLAMP))
             }
+            // Blurred backdrop: fills the sides when the held frame shrinks to the wider photo view
+            val fill = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.MATRIX
+                setImageBitmap(blurred)
+                imageMatrix = softBase
+                clipBounds = clip
+                if (Build.VERSION.SDK_INT >= 31) setRenderEffect(android.graphics.RenderEffect.createBlurEffect(
+                    dp(24).toFloat(), dp(24).toFloat(), android.graphics.Shader.TileMode.CLAMP))
+            }
+            cover.addView(fill, 0, FrameLayout.LayoutParams(MATCH, MATCH))
             cover.addView(soft, FrameLayout.LayoutParams(MATCH, MATCH))
             // photo and video frame the preview differently: glide the held picture to the new shape
             var shown = oldRect
@@ -264,23 +284,31 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     shown = to
                     val from = android.graphics.Matrix(image.imageMatrix)
                     val fromSoft = android.graphics.Matrix(soft.imageMatrix)
+                    val fromFill = android.graphics.Matrix(fill.imageMatrix)
+                    // same scene size before and after: photo and video are different crops of one 4:3 sensor
+                    val match = if (label == "Photo" || label == "Video") sensorScale(to) / sensorScale(start) else
+                        maxOf(to.width() / start.width(), to.height() / start.height())
                     android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
                         duration = ms
-                        interpolator = android.view.animation.PathInterpolator(0.4f, 0f, 0.2f, 1f)
+                        interpolator = android.view.animation.PathInterpolator(0.3f, 0f, 0.1f, 1f)
                         addUpdateListener {
                             val t = it.animatedValue as Float
                             fun mix(a: Float, b: Float) = a + (b - a) * t
                             val r = android.graphics.RectF(mix(start.left, to.left), mix(start.top, to.top),
                                 mix(start.right, to.right), mix(start.bottom, to.bottom))
-                            val k = maxOf(r.width() / start.width(), r.height() / start.height())
-                            val move = android.graphics.Matrix().apply {
+                            fun moveBy(k: Float) = android.graphics.Matrix().apply {
                                 setTranslate(-start.centerX(), -start.centerY()); postScale(k, k); postTranslate(r.centerX(), r.centerY())
+                            }
+                            val move = moveBy(mix(1f, match))
+                            fill.imageMatrix = android.graphics.Matrix(fromFill).apply {
+                                postConcat(moveBy(maxOf(r.width() / start.width(), r.height() / start.height())))
                             }
                             val box = android.graphics.Rect(); r.roundOut(box)
                             image.imageMatrix = android.graphics.Matrix(from).apply { postConcat(move) }
                             soft.imageMatrix = android.graphics.Matrix(fromSoft).apply { postConcat(move) }
                             image.clipBounds = box
                             soft.clipBounds = box
+                            fill.clipBounds = box
                         }
                         addListener(object : android.animation.AnimatorListenerAdapter() {
                             override fun onAnimationEnd(animation: android.animation.Animator) { done.run() }
@@ -337,7 +365,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             Unit
         }
         if (shot != null && expected != null && differs(oldRect, expected)) {
-            lead = 240L
+            lead = 340L
             glide(expected, lead, Runnable {})
         } else zoomer?.start()
         // Restarting the camera can block the UI thread, so let the animation finish first.
@@ -1084,17 +1112,19 @@ class MainActivity : Activity(), CameraController.Callbacks {
         init { isClickable = true; isFocusable = true }
 
         private var gliding = false
+        var hold = false // true from the tap until the mode switch is over
         private val holeOff = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF222222.toInt(); style = Paint.Style.STROKE }
 
         fun setPhoto(photo: Boolean, animate: Boolean = true) {
+            if (hold) return // cfg.mode still has the old value during the switch
             val t = if (photo) 0f else 1f
             if (t == target) return
             target = t
             anim?.cancel()
             if (!animate) { pos = t; invalidate(); return }
             anim = android.animation.ValueAnimator.ofFloat(pos, t).apply {
-                duration = 240
-                interpolator = android.view.animation.DecelerateInterpolator(1.5f)
+                duration = 300
+                interpolator = android.view.animation.PathInterpolator(0.3f, 0f, 0f, 1f)
                 addUpdateListener { pos = it.animatedValue as Float; invalidate() }
                 start()
             }
@@ -1105,6 +1135,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             if (gliding) return
             gliding = true
             setPhoto(target == 1f)
+            hold = true
             postDelayed({ gliding = false; then() }, 130L) // the toggle is most of the way across by now
         }
 
@@ -2417,7 +2448,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         drag("thumb", thumb, dp(52), dp(52), Gravity.END or Gravity.BOTTOM, 0, 0, dp(166), dp(22))
 
-        modeChip = ModeSwitch(this).apply { setOnClickListener { if (idle()) glide { switchMode(); refreshUi() } } }
+        modeChip = ModeSwitch(this).apply { setOnClickListener { if (idle()) PreviewGrab.ask(360); glide { switchMode(); if (swap == null) releaseModeSwitch() } } }
         drag("mode", modeChip, WRAP, WRAP, Gravity.END or Gravity.BOTTOM, 0, 0, dp(70), dp(88))
 
         countdownText = TextView(this).apply {
@@ -4086,7 +4117,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     )
 
-    private val photoOnly = listOf("Fast moving objects", "Double exposure", "Portrait photo model", "Eye radial blur (photo)", "HDR frames")
+    private val photoOnly = listOf("Fast moving objects", "Double exposure", "Portrait photo model", "Eye radial blur (photo)", "HDR frames", "Colour enhance")
     private val videoOnly = listOf(
         "Video saturation", "Shutter angle", "Portrait video", "Stabilization", "Super steady", "Sensor output settings", "Match Cut Guide",
         "Dolly zoom", "Gentle exposure", "Focus pull time", "Auto LUT strength", "Photo preview", "Video preview", "2x method", "Autofocus:"
@@ -4539,7 +4570,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             Menu.Section("About", listOf("Check for updates", "Privacy policy", "Credits")),
             Menu.Section("Reset", listOf("Reset video", "Reset photo", "Reset everything"))
         ), fullScreen = true, searchable = true, closesMenu = { it.startsWith("App UI") || it.startsWith("Appearance") }) {
-            settingsItems().filter { cfg.mode == 1 || !it.first.startsWith("Colour enhance") } + listOf<Pair<String, () -> Unit>>(
+            settingsItems() + listOf<Pair<String, () -> Unit>>(
                 "Lens names and IDs…" to { if (idle()) LensManagerDialog.show(this) { old, new -> onLensesChanged(old, new) } },
                 "Ultra HDR gain map: ${if (cam.gainMapOn) "On" else "Off"}" to {
                     if (idle()) {
@@ -4710,7 +4741,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             choose("Purkinje shift (low-light colour)", ToneFx.PURK_NAMES) { cfg.purkinje = it; cfgDirty = true; store.save("last", cfg); streamChanged() }
         },
         "Performance: ${if (Perf.cores == 0) "Auto" else "${Perf.cores} of ${Perf.total()} cores"}…" to { showPerformanceDialog() },
-        "Colour enhance: ${Enhance.NAMES[cfg.enhanceMode.coerceIn(0, 3)]}…" to { showEnhanceDialog() },
+        "Colour enhance: ${Enhance.NAMES[cfg.enhanceMode.coerceIn(0, Enhance.NAMES.lastIndex)]}…" to { showEnhanceDialog() },
         "Upscale photos: ${if (cfg.upscale) "${cfg.upscaleMp} MP" else "Off"}…" to { showUpscaleDialog() },
         "Location tag: ${if (locationOn()) "On" else "Off"}" to { toggleLocation() },
         "Auto LUT strength: ${if (cfg.autoLut) "On" else "Off"}" to {
@@ -5193,6 +5224,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
+    private fun releaseModeSwitch() {
+        val s = modeChip as? ModeSwitch ?: return
+        if (!s.hold) return
+        s.hold = false
+        refreshUi()
+    }
+
     private fun switchMode() {
         if (!idle()) return
         cancelCountdown()
@@ -5371,7 +5409,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun showEnhanceDialog() {
         val box = settingBox()
-        val about = listOf("Photos are saved as captured", "Levels, shadows, white balance and vibrance", "On-device model picks the colour grade", "Film-like colour in linear light, stronger only on flat or hazy shots")
+        val about = listOf("Photos are saved as captured", "Levels, shadows, white balance and vibrance", "On-device model picks the colour grade", "Film-like colour in linear light, stronger only on flat or hazy shots", "Two passes: recovers shadows, then adds rich colour and protects skin tones")
         val cards = ArrayList<LinearLayout>()
         val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val fine = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
