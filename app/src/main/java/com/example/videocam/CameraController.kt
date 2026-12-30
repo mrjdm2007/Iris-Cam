@@ -295,6 +295,9 @@ class CameraController(
     /** RAW images still being developed: the session (and its reader) must not be rebuilt under them. */
     private val rawJobs = java.util.concurrent.atomic.AtomicInteger()
     val jobs: Int get() = jobCount.get()
+
+    /** How many photos may wait for processing. RAW frames stay in the 8-image reader, so fewer of those. */
+    val photoQueueLimit: Int get() = if (effMode() == 1) 4 else if (cfg.fastMovingObjects) 20 else 12
     /** True while a photo is still being processed (standby cut-outs pause so they don't compete with it). */
     val processing: Boolean get() = jobCount.get() > 0
     var manualSensor = false
@@ -2895,8 +2898,7 @@ class CameraController(
         }
         // Fast moving objects: queued shots are only JPEG data in memory, so more can wait their turn
         // RAW frames stay in the camera's 8-image reader until developed, so fewer of them may wait
-        val raw = effMode() == 1
-        val queueLimit = if (raw) 4 else 12
+        val queueLimit = photoQueueLimit
         if (jobCount.get() >= queueLimit) {
             ui.onMessage("$queueLimit photos are still processing: wait a moment")
             return

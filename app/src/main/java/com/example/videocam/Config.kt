@@ -106,7 +106,7 @@ data class Config(
     var upscale: Boolean = false,    // Settings: enlarge saved photos to upscaleMp
     var videoEnhance: Int = 1,       // live video colour: 0 off, 1 Auto Enhance, 2 Rich Colour
     var enhanceMode: Int = 4,        // saved photos: 0 off, 1 Auto, 2 AI, 3 Rich, 4 AI Shadows + Colour (default)
-    var enhanceStrength: Int = 100,
+    var enhanceStrength: Int = 70,
     var enhanceShadows: Int = 0,        // Auto Enhance fine tune, -50..50
     var enhanceContrast: Int = 0,        // Auto Enhance fine tune, -50..50
     var enhanceColour: Int = 0,        // Auto Enhance fine tune, -50..50
@@ -164,7 +164,7 @@ data class Config(
     var highlightRollOff: Int = 0,       // pre-LUT highlight shoulder: 0 off, 1 Reinhard knee, 2 filmic
     var skinLock: Int = 0,               // skin-tone hue lock: 0 off, 1..3 = 20/30/40%
     var purkinje: Int = 0,               // Purkinje shift (mesopic low-light colour shift): 0 off, 1..3
-    var ver: Int = 28
+    var ver: Int = 29
 ) {
     private fun angleOn() = shutterAngle > 0f && mode == 0
 
@@ -590,7 +590,7 @@ data class Config(
                 // v28: AI Shadows + Colour became the default; saved settings move to it once, at full strength
                 enhanceMode = if (oldVersion < 28) 4 else o.optInt("enhanceMode", d.enhanceMode).coerceIn(0, 4),
                 videoEnhance = o.optInt("videoEnhance", d.videoEnhance).let { if (oldVersion < 27 && it == 0) 1 else it }.coerceIn(0, 2),
-                enhanceStrength = if (oldVersion < 28) 100 else o.optInt("enhanceStrength", d.enhanceStrength).coerceIn(10, 100),
+                enhanceStrength = if (oldVersion < 29) 70 else o.optInt("enhanceStrength", d.enhanceStrength).coerceIn(10, 100),
                 enhanceShadows = o.optInt("enhanceShadows", d.enhanceShadows).coerceIn(-50, 50),
                 enhanceContrast = o.optInt("enhanceContrast", d.enhanceContrast).coerceIn(-50, 50),
                 enhanceColour = o.optInt("enhanceColour", d.enhanceColour).coerceIn(-50, 50),
@@ -650,7 +650,7 @@ data class Config(
                 superSteady = o.optBoolean("superSteady", false),
                 superSteadyHeavy = o.optBoolean("superSteadyHeavy", false),
                 superSteadyInvert = o.optBoolean("superSteadyInvert", false),
-                ver = maxOf(28, o.optInt("ver", d.ver)) // stamp the current schema so one-time migrations do not repeat
+                ver = maxOf(29, o.optInt("ver", d.ver)) // stamp the current schema so one-time migrations do not repeat
             )
         }
     }

@@ -171,6 +171,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
+    private val BURST_MAX = 20
     private val SWITCH_IN_MS = 220L
     private val SWITCH_OUT_MS = 320L
     private var swap: View? = null
@@ -826,6 +827,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     override fun onPause() {
         activityResumed = false
+        stopBurst()
         runCatching { (getSystemService(SENSOR_SERVICE) as SensorManager).unregisterListener(gravityListener) }
         ui.removeCallbacks(ticker)
         cam.onPreviewFrame = null
@@ -893,8 +895,51 @@ class MainActivity : Activity(), CameraController.Callbacks {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
         if (code != KeyEvent.KEYCODE_VOLUME_DOWN && code != KeyEvent.KEYCODE_VOLUME_UP) return super.dispatchKeyEvent(event)
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) volumeShutter()
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            if (burstAllowed()) startBurst() else volumeShutter()
+        } else if (event.action == KeyEvent.ACTION_UP) stopBurst()
         return true // swallow both halves so the system volume never moves
+    }
+
+    // Fast moving objects: holding the shutter (or a volume key) keeps shooting
+    private var burstShots = 0
+    private var burstHeld = false
+    private var burstAt = 0L
+
+    private fun burstAllowed() = cfg.mode == 1 && cfg.fastMovingObjects && cfg.timer == 0 && cfg.scene == 0 &&
+        cfg.flashMode == 0 && longLeft < 0
+
+    private val burstTick: Runnable = object : Runnable {
+        override fun run() {
+            if (!burstHeld || !activityResumed || !burstAllowed() || burstShots >= BURST_MAX) return
+            // one frame at a time, at most about 8 a second; a full queue just waits for room
+            if (SystemClock.elapsedRealtime() - burstAt >= 120L && !cam.busy && cam.jobs < cam.photoQueueLimit) burstShot()
+            ui.postDelayed(this, 30L)
+        }
+    }
+
+    private fun burstShot() {
+        burstAt = SystemClock.elapsedRealtime()
+        fire()
+        if (cam.busy) {
+            burstShots++
+            shutterHaptic(recBtn)
+        }
+    }
+
+    private fun startBurst() {
+        if (burstHeld) return
+        burstHeld = true
+        burstShots = 0
+        burstShot() // at once, so the buffered frame is the one from just before the press
+        ui.postDelayed(burstTick, 300L) // a quick tap stays a single photo
+    }
+
+    private fun stopBurst() {
+        if (!burstHeld) return
+        burstHeld = false
+        ui.removeCallbacks(burstTick)
+        if (burstShots > 1) toast("$burstShots burst photos")
     }
 
     private var queuedShots = 0
@@ -2430,16 +2475,19 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // ----- record, thumbnail -----
         recBtn = View(this)
         recBtn.setOnClickListener { shutterHaptic(recBtn); toggleRec() }
-        // Fast moving objects: act the moment the finger lands, so the buffered frame is the one from just before
-        var firedOnDown = false
-        recBtn.setOnTouchListener { _, ev ->
+        // Fast moving objects: shoot the moment the finger lands and keep shooting while it stays down
+        recBtn.setOnTouchListener { v, ev ->
             when (ev.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> {
-                    firedOnDown = cfg.mode == 1 && cfg.timer == 0 && cam.zslReady
-                    if (firedOnDown) { shutterHaptic(recBtn); toggleRec() }
-                    firedOnDown
+                    if (burstAllowed()) { v.isPressed = true; startBurst() }
+                    burstHeld
                 }
-                else -> firedOnDown
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    val was = burstHeld
+                    if (was) { v.isPressed = false; stopBurst() }
+                    was
+                }
+                else -> burstHeld
             }
         }
         setRecLook(false)
