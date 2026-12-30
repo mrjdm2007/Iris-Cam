@@ -40,6 +40,11 @@ object ZeroDce {
         }.apply { priority = Thread.MIN_PRIORITY; isDaemon = true; start() }
     }
 
+    @Synchronized fun release() {
+        runCatching { cached?.close() }
+        cached = null
+    }
+
     private fun luma(r: Float, g: Float, b: Float) = 0.299f * r + 0.587f * g + 0.114f * b
 
     /** Changes [bmp] (mutable ARGB_8888) in place. Returns false, leaving it untouched, if the model cannot run. */

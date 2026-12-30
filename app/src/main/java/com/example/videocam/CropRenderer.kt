@@ -166,6 +166,10 @@ class CropRenderer(
     @Volatile private var eyeTy = 0.5f
     @Volatile private var eyeStampNs = 0L
     private var radialAmt = 0f
+    private var shownEyeX = 0.5f
+    private var shownEyeY = 0.5f
+    private var uEyeEnd = 0
+    private var uSoft = 0
     private var radialT = 0L
 
     /** Eye position in upright frame coordinates (x right, y up), or x < 0 for none. Fades in/out over ~0.6 s; expires if not refreshed. */
@@ -425,8 +429,8 @@ class CropRenderer(
             "if(uDs<2.2){vec2 o=st*0.25;a=texture2D(sTex,vTc+vec2(-o.x,-o.y))+texture2D(sTex,vTc+vec2(o.x,-o.y))+texture2D(sTex,vTc+vec2(-o.x,o.y))+texture2D(sTex,vTc+vec2(o.x,o.y));return a*0.25;}" +
             "vec2 o=st/3.0;for(int j=-1;j<=1;j++){for(int i=-1;i<=1;i++){a+=texture2D(sTex,vTc+vec2(float(i),float(j))*o);}}return a/9.0;}" +
             "void main(){vec4 c=srcTap();float sfg=1.0;" +
-            "if(uRadial>0.001){float k=0.04*uRadial*smoothstep(0.07,uEyeEnd,distance(vUp,uEye));vec2 d=vTc-vEye;" +
-            "vec3 a=c.rgb;for(int i=1;i<12;i++){a+=texture2D(sTex,vEye+d*(1.0-k*float(i)/11.0)).rgb;}c.rgb=a/12.0;}" +
+            "if(uRadial>0.001){float k=0.09*uRadial*smoothstep(0.07,uEyeEnd,distance(vUp,uEye));vec2 d=vTc-vEye;if(k*length(d)>0.0008){" +
+            "vec3 a=c.rgb;for(int i=1;i<12;i++){a+=texture2D(sTex,vEye+d*(1.0-k*float(i)/11.0)).rgb;}c.rgb=a/12.0;}}" +
             "if(uPortrait>0.5){" +
             "vec2 mu=vec2(vUp.x,1.0-vUp.y);float mk=texture2D(uMask,mu).r;if(uSoft>0.0){for(int q=0;q<8;q++){float an=float(q)*0.7854;mk+=texture2D(uMask,mu+vec2(cos(an),sin(an))*uSoft).r;}mk/=9.0;}float fg=uMatte>0.5?clamp((mk-0.05)/0.90,0.0,1.0):smoothstep(0.36,0.64,mk);sfg=fg;" +
             "if(fg<0.99){c.rgb=mix(c.rgb,mix(bgTone(texture2D(uBlur,vTc).rgb),c.rgb,fg),uPStrength);}}" +
@@ -485,6 +489,8 @@ class CropRenderer(
         uPurkLoc = GLES20.glGetUniformLocation(program, "uPurk")
         uBgTLoc = GLES20.glGetUniformLocation(program, "uBgT")
         uRadial = GLES20.glGetUniformLocation(program, "uRadial")
+        uEyeEnd = GLES20.glGetUniformLocation(program, "uEyeEnd")
+        uSoft = GLES20.glGetUniformLocation(program, "uSoft")
         uMatte = GLES20.glGetUniformLocation(program, "uMatte")
         uSat = GLES20.glGetUniformLocation(program, "uSat")
         uEvGain = GLES20.glGetUniformLocation(program, "uEvGain")
@@ -643,12 +649,16 @@ class CropRenderer(
             run {
                 val nn = System.nanoTime()
                 val dtr = ((nn - radialT) / 1e9f).coerceIn(0f, 0.1f); radialT = nn
-                val want = if (PhotoEyeBlur.videoEye && segmenter != null && AiModels.thermal < 2 && eyeStampNs != 0L && nn - eyeStampNs < 700_000_000L) 1f else 0f
+                val want = if (PhotoEyeBlur.videoEye && AiModels.thermal < 3 && eyeStampNs != 0L && nn - eyeStampNs < 1_500_000_000L) 1f else 0f
+                // glide towards the newest eye position (jump there if the effect is not showing yet)
+                val follow = if (radialAmt <= 0f) 1f else (dtr * 10f).coerceAtMost(1f)
+                shownEyeX += (eyeTx - shownEyeX) * follow
+                shownEyeY += (eyeTy - shownEyeY) * follow
                 radialAmt += (want - radialAmt).coerceIn(-dtr / 0.6f, dtr / 0.6f)
-                GLES20.glUniform2f(uEyeLoc, eyeTx, eyeTy)
+                GLES20.glUniform2f(uEyeLoc, shownEyeX, shownEyeY)
                 GLES20.glUniform1f(uRadial, radialAmt * PhotoEyeBlur.amount)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uEyeEnd"), PhotoEyeBlur.eyeEnd())
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uSoft"), PhotoEyeBlur.bgTransition * 0.0003f)
+            GLES20.glUniform1f(uEyeEnd, PhotoEyeBlur.eyeEnd())
+            GLES20.glUniform1f(uSoft, PhotoEyeBlur.bgTransition * 0.0003f)
             }
             run {
                 val bl = if (portraitOn) bgToneLevel else 0
@@ -822,8 +832,8 @@ class CropRenderer(
             GLES20.glViewport(0, 0, outW, outH)
             GLES20.glUniform1f(uPortrait, 1f)
             GLES20.glUniform1f(uRadial, radialAmt * PhotoEyeBlur.amount)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uEyeEnd"), PhotoEyeBlur.eyeEnd())
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uSoft"), PhotoEyeBlur.bgTransition * 0.0003f)
+            GLES20.glUniform1f(uEyeEnd, PhotoEyeBlur.eyeEnd())
+            GLES20.glUniform1f(uSoft, PhotoEyeBlur.bgTransition * 0.0003f)
             setToneUniforms(true)
             GLES20.glUniform1f(uFlipY, 1f)
         }

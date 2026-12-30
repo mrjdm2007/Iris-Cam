@@ -2,7 +2,6 @@ package com.example.videocam
 
 import android.app.Dialog
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -168,7 +167,6 @@ object BlurPreviewPage {
         val finding = AtomicBoolean(false)
         var open = true
         var foundAt = 0L
-        @Suppress("UNCHECKED_CAST")
         val eye = java.util.concurrent.atomic.AtomicReference(eyeStart)
         val subject = java.util.concurrent.atomic.AtomicReference<CutoutCache.Cutout?>(null)
         val detector = if (!eyeMode) null else FaceDetection.getClient(
@@ -193,6 +191,16 @@ object BlurPreviewPage {
             }
         }
 
+        // one byte of blur weight per pixel, kept until the eye, the subject or Transition changes
+        val weights = ByteArray(w * h)
+        var key = ""
+        val smallW = 384
+        val smallH = (384 * h / w).coerceAtLeast(2)
+        val small = Bitmap.createBitmap(smallW, smallH, Bitmap.Config.ARGB_8888)
+        val shrink = android.graphics.Canvas(small)
+        val smooth = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+        val whole = android.graphics.Rect(0, 0, smallW, smallH)
+
         fun paint(out: Bitmap) {
             input.getPixels(px, 0, w, 0, 0, w, h)
             for (i in px.indices) {
@@ -208,25 +216,35 @@ object BlurPreviewPage {
             val mask = soft
             val e = eye.get()
             val amount = if (original.get()) 0f else strength().coerceIn(0f, 1f)
-            for (y in 0 until h) for (x in 0 until w) {
-                val i = y * w + x
-                var k = 0f
-                if (eyeMode) k = PhotoEyeBlur.eyeWeight(hypot(x.toFloat() / w - e[0], y.toFloat() / h - e[1]))
-                else if (mask != null && softFor != null) {
-                    val m = softFor!!
-                    k = 1f - ((mask[(y * m.h / h) * m.w + x * m.w / w] - 0.05f) / 0.9f).coerceIn(0f, 1f)
+            val now = if (eyeMode) "${(e[0] * 200).toInt()},${(e[1] * 200).toInt()},${PhotoEyeBlur.eyeTransition}"
+                else "${System.identityHashCode(mask)}"
+            if (now != key) {
+                key = now
+                val m = softFor
+                for (y in 0 until h) for (x in 0 until w) {
+                    var k = 0f
+                    if (eyeMode) k = PhotoEyeBlur.eyeWeight(hypot(x.toFloat() / w - e[0], y.toFloat() / h - e[1]))
+                    else if (mask != null && m != null) k = 1f - ((mask[(y * m.h / h) * m.w + x * m.w / w] - 0.05f) / 0.9f).coerceIn(0f, 1f)
+                    weights[y * w + x] = (k * 255f).toInt().toByte()
                 }
-                if (amount <= 0f) k = 0f
-                if (k <= 0.02f) continue
-                // focus-peaking look: bright green on edges and texture, a faint wash so plain areas still read
-                val edge = x + 1 < w && y + 1 < h && abs(luma[i] - luma[i + 1]) + abs(luma[i] - luma[i + w]) > 14
-                val t = if (edge) k else k * (0.08f + 0.17f * amount)
-                val c = px[i]
-                px[i] = Color.rgb(
-                    (((c shr 16) and 255) * (1 - t)).toInt(),
-                    (((c shr 8) and 255) * (1 - t) + 255 * t).toInt(),
-                    ((c and 255) * (1 - t)).toInt()
-                )
+            }
+            if (amount > 0f) {
+                // whole-number blending: 0..256 instead of 0..1
+                val wash = ((0.08f + 0.17f * amount) * 256f).toInt()
+                for (y in 0 until h) for (x in 0 until w) {
+                    val i = y * w + x
+                    val k = weights[i].toInt() and 255
+                    if (k <= 5) continue
+                    // focus-peaking look: bright green on edges and texture, a faint wash so plain areas still read
+                    val edge = x + 1 < w && y + 1 < h && abs(luma[i] - luma[i + 1]) + abs(luma[i] - luma[i + w]) > 14
+                    val t = if (edge) k + 1 else (k * wash) shr 8
+                    val c = px[i]
+                    val keep = 256 - t
+                    val r = (((c shr 16) and 255) * keep) shr 8
+                    val g = (((c shr 8) and 255) * keep + 255 * t) shr 8
+                    val bl = ((c and 255) * keep) shr 8
+                    px[i] = -0x1000000 or (r shl 16) or (g shl 8) or bl
+                }
             }
             out.setPixels(px, 0, w, 0, 0, w, h)
         }
@@ -241,10 +259,9 @@ object BlurPreviewPage {
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (now - foundAt >= (if (eyeMode) 150L else 500L) && finding.compareAndSet(false, true)) {
                     foundAt = now
-                    val small = Bitmap.createScaledBitmap(input, 384, (384 * h / w).coerceAtLeast(2), true)
+                    shrink.drawBitmap(input, null, whole, smooth) // same picture object every time; free because no search is running
                     finder.execute {
                         runCatching { find(small) }
-                        small.recycle()
                         finding.set(false)
                     }
                 }

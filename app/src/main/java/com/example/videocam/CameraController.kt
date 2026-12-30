@@ -296,6 +296,15 @@ class CameraController(
     private val rawJobs = java.util.concurrent.atomic.AtomicInteger()
     val jobs: Int get() = jobCount.get()
 
+    /** A few seconds after the last photo is saved, give back what only photo processing needs. */
+    private val releaseIdle = Runnable {
+        if (jobCount.get() == 0 && !busy && !recording) {
+            ZeroDce.release() // the shadow model (GPU memory); it loads again with the next photo
+            PhotoGpuProcessor.releaseGl()
+            Runtime.getRuntime().gc() // lets the freed full-size pictures leave the process
+        }
+    }
+
     /** How many photos may wait for processing. RAW frames stay in the 8-image reader, so fewer of those. */
     val photoQueueLimit: Int get() = if (effMode() == 1) 4 else if (cfg.fastMovingObjects) 20 else 12
     /** True while a photo is still being processed (standby cut-outs pause so they don't compete with it). */
@@ -1107,7 +1116,7 @@ class CameraController(
                     lutStrength = if (logV > 0) 1f else if (adaptiveLutOn()) lutStrengthNow else CineLut.strength(fId, cfg.filterIntensity) / 100f,
                     // Blur radius is fixed at the 12% maximum; the live strength (0..1 of that) follows the focus
                     // slider, lens and face count (see tickPortraitRamp).
-                    portraitBlur = if (pvEligible) portraitMaxPct() / 100f else 0f,
+                    portraitBlur = if (pvEligible && !PhotoEyeBlur.videoEye) portraitMaxPct() / 100f else 0f,
                     portraitSubject = false,
                     saturation = videoSat,
                     expectedFps = cfg.fps,
@@ -3537,8 +3546,12 @@ class CameraController(
 
     fun noteEye(x: Float, y: Float) {
         eyeNx = x; eyeNy = y; eyeAtMs = SystemClock.elapsedRealtime()
-        // portrait video: the recorder wants y going up; x < 0 means no confirmed person
-        if (cfg.mode == 0 && portraitVideoActive()) crop?.setEyeRadial(x, 1f - y)
+    }
+
+    /** Portrait video eye blur: fed by every detection (the recorder wants y going up, and smooths it itself). */
+    fun noteVideoEye(x: Float, y: Float) {
+        noteEye(x, y)
+        crop?.setEyeRadial(x, 1f - y)
     }
 
     /** Portrait blur subject rule: 1-2 faces,. */
@@ -3781,6 +3794,8 @@ class CameraController(
         } finally {
             if (sh.format == ImageFormat.RAW_SENSOR) rawJobs.decrementAndGet()
             jobCount.decrementAndGet()
+            handler.removeCallbacks(releaseIdle)
+            handler.postDelayed(releaseIdle, 6_000L)
             handler.post { ui.onProcessing(sh.id, -1) }
             val u = saved
             if (u != null) lastPhotoUri = u

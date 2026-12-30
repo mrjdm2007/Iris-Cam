@@ -21,6 +21,7 @@ object SysStats {
     @Volatile var cpu = 0
     @Volatile var gpu = 0
     @Volatile var ram = 0 // this app, MB
+    @Volatile var ramParts = "" // where it sits
     private var ramAt = -5000L
     @Volatile var temp = 0f // battery, Celsius
     @Volatile var gpuEstimated = true
@@ -100,7 +101,11 @@ object SysStats {
         (ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(mi)
         if (android.os.SystemClock.elapsedRealtime() - ramAt >= 5000L) {
             ramAt = android.os.SystemClock.elapsedRealtime()
-            ram = (android.os.Debug.getPss() / 1024).toInt()
+            val m = android.os.Debug.MemoryInfo()
+            android.os.Debug.getMemoryInfo(m)
+            ram = m.totalPss / 1024
+            fun part(k: String) = (m.getMemoryStat("summary.$k")?.toIntOrNull() ?: 0) / 1024
+            ramParts = "(java ${part("java-heap")} · native ${part("native-heap")} · gfx ${part("graphics")})"
         }
         val bat = ctx.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
         temp = (bat?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10f

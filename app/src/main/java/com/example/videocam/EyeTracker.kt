@@ -194,15 +194,12 @@ class EyeTracker {
         allowEye: Boolean = true,
         onResult: (EyeDetection?) -> Unit
     ) {
-        if (isBusy) {
-            bitmap.recycle()
-            return
-        }
+        if (isBusy) return
         isBusy = true
         val w = bitmap.width.toFloat()
         val h = bitmap.height.toFloat()
+        // [bitmap] and the refine picture belong to the caller, which reuses them for the next look
         fun finish(result: EyeDetection?) {
-            bitmap.recycle()
             isBusy = false
             onResult(result)
         }
@@ -253,7 +250,6 @@ class EyeTracker {
         val y1 = ((bb.bottom + my) * sy).toInt().coerceIn(y0 + 1, big.height)
         val crop = try { Bitmap.createBitmap(big, x0, y0, x1 - x0, y1 - y0) } catch (_: Throwable) { null }
         if (crop == null) {
-            big.recycle()
             finish(first)
             return
         }
@@ -268,8 +264,7 @@ class EyeTracker {
             }
             .addOnFailureListener { finish(first) }
             .addOnCompleteListener {
-                crop.recycle()
-                big.recycle()
+                if (crop !== big) crop.recycle()
             }
     }
 

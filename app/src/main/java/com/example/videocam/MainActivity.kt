@@ -3469,7 +3469,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         part("CPU", SysStats.cpu)
         part(if (SysStats.gpuEstimated) "GPU~" else "GPU", SysStats.gpu)
-        sb.append("RAM ${SysStats.ram}MB ")
+        sb.append("RAM ${SysStats.ram}MB ${SysStats.ramParts} ")
         val hot = SysStats.temp >= 43f || thermal >= 3
         val start = sb.length
         sb.append("${SysStats.temp.toInt()}°C").append(if (hot) " OVERHEATING" else if (SysStats.temp >= 39f || thermal >= 2) " HOT" else "")
@@ -3729,7 +3729,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             pageOpen = true
             BlurPreviewPage.show(
                 this, tv, eyeOn, cam.lastEye() ?: floatArrayOf(0.5f, 0.4f), sliders,
-                { if (eyeOn) PhotoEyeBlur.amount else if (cfg.portraitSmart) 1f else bar.progress / 100f },
+                { if (eyeOn) PhotoEyeBlur.amount / 2f else if (cfg.portraitSmart) 1f else bar.progress / 100f },
                 { activityResumed }
             ) { pageOpen = false; refresh() }
             if (!tv.isAvailable) pageOpen = false
@@ -6498,14 +6498,22 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     /** Eye autofocus: find the eye on a small copy of the preview, box it in green and point AF at it. */
     private val eyeKick = Runnable { if (afReady && !cam.analysisPaused) sampleEyes() }
+    // two pictures kept for eye detection instead of new ones up to 30 times a second
+    private var eyeSmall: Bitmap? = null
+    private var eyeBig: Bitmap? = null
+    private fun sized(old: Bitmap?, w: Int, h: Int): Bitmap =
+        if (old != null && old.width == w && old.height == h) old else Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+
     private fun sampleEyes() {
         if (!::eyeView.isInitialized) return
         val vertical = cam.pointingVertical
         // Face / eye AF only while the focus slider is 40-90% from macro towards infinity (so none for macro or landscapes),
         // none while FOCUS LOCK holds the lens, and none in 1080p 60 portrait video.
-        val noScan = cam.afLocked || !hasWindowFocus() || (cfg.mode == 0 && (cam.portraitHeavy() || cam.superSteadyActive()))
         val videoEyeBlur = cfg.mode == 0 && PhotoEyeBlur.videoEye && PhotoEyeBlur.amount > 0f && cam.portraitVideoActive()
-        if ((!cfg.faceAf && !videoEyeBlur && !(cfg.mode == 1 && portraitEye())) || cam.manualFocus || !tv.isAvailable || tv.width <= 0 || vertical || noScan) {
+        // while recording with eye blur the eyes are needed whatever the focus settings are
+        val forBlur = videoEyeBlur && cam.recording
+        val noScan = !forBlur && (cam.afLocked || !hasWindowFocus() || (cfg.mode == 0 && (cam.portraitHeavy() || cam.superSteadyActive())))
+        if ((!cfg.faceAf && !videoEyeBlur && !(cfg.mode == 1 && portraitEye())) || (cam.manualFocus && !forBlur) || !tv.isAvailable || tv.width <= 0 || (vertical && !forBlur) || noScan) {
             cam.mlFaceCount = 0
             eyeView.hide()
             eyeFilter.reset()
@@ -6529,20 +6537,22 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val gap = if (thermal >= 3) 1000L else if (thermal >= 2) 400L else if (q == 3) (if (eyeFaceStreak > 0) 33L else 120L) else if (accurate) (if (cam.recording || eyeFaceStreak > 0) 60L else 200L) else if (q == 0) 500L else if (q == 1) (if (cam.recording) 110L else 300L) else 300L // no face in view: scan slowly (cooler standby)
         if (now - lastEyeMs < gap || eyeTracker.isBusy) return
         lastEyeMs = now
-        val w = if (q == 3) 640 else if (q == 0) 360 else 480
+        // blur only (no focusing on the eye): a rough position is enough, so look at less
+        val blurOnly = videoEyeBlur && !cfg.faceAf
+        val w = if (blurOnly) 480 else if (q == 3) 640 else if (q == 0) 360 else 480
         val h = (w.toFloat() * tv.height / tv.width).toInt().coerceAtLeast(2)
         val bmp = try {
-            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { PreviewGrab.fill(tv, it) }
+            sized(eyeSmall, w, h).also { eyeSmall = it; PreviewGrab.fill(tv, it) }
         } catch (_: Throwable) {
             return
         }
         // Stage 2 (accurate mode): the face box found here is cut out of a bigger copy and searched again for the eye.
-        val refine: (() -> Bitmap?)? = if (!accurate) null else {
+        val refine: (() -> Bitmap?)? = if (!accurate || blurOnly) null else {
             {
                 val bw = if (q == 3) 960 else 640
                 val bh = (bw.toFloat() * tv.height / tv.width).toInt().coerceAtLeast(2)
                 try {
-                    Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888).also { PreviewGrab.fill(tv, it) }
+                    sized(eyeBig, bw, bh).also { eyeBig = it; PreviewGrab.fill(tv, it) }
                 } catch (_: Throwable) {
                     null
                 }
@@ -6558,6 +6568,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
         }, allowEye = eyeLensOk) { det ->
             val t = SystemClock.elapsedRealtime()
+            if (videoEyeBlur) {
+                if (det != null && det.faceCount >= 1) {
+                    if (det.hasEye) cam.noteVideoEye(det.eyeX, det.eyeY)
+                    else cam.noteVideoEye(det.faceCx, (det.faceCy - det.faceW * 0.10f).coerceAtLeast(0f))
+                }
+                // the 250 ms screen tick alone is too slow to follow a moving face
+                if (cam.recording && thermal < 2) { ui.removeCallbacks(eyeKick); ui.postDelayed(eyeKick, 100L) }
+            }
             if (det != null) {
                 eyeMisses = 0
                 cam.mlFaceCount = det.faceCount
