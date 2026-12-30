@@ -2305,6 +2305,7 @@ class CameraController(
 
     fun setEyeFocus(nx0: Float, ny0: Float, sizeFrac: Float = 0.05f) {
         if (highSpeed || session == null || manualFocus || afLocked) return
+        if (cfg.mode == 0 && !cfg.faceAf) return // eyes are then only tracked for the radial blur
         if (pointingVertical) return
         if (afRegion != null) {
             // a tap holds focus for 3 s, then a detected face takes over again (smart-focus tracking is left alone)
@@ -3530,7 +3531,11 @@ class CameraController(
     @Volatile private var eyeNx = -1f
     @Volatile private var eyeNy = 0f
     @Volatile private var eyeAtMs = 0L
-    fun noteEye(x: Float, y: Float) { eyeNx = x; eyeNy = y; eyeAtMs = SystemClock.elapsedRealtime() }
+    fun noteEye(x: Float, y: Float) {
+        eyeNx = x; eyeNy = y; eyeAtMs = SystemClock.elapsedRealtime()
+        // portrait video: the recorder wants y going up; x < 0 means no confirmed person
+        if (cfg.mode == 0 && portraitVideoActive()) crop?.setEyeRadial(x, 1f - y)
+    }
 
     /** Portrait blur subject rule: 1-2 faces,. */
     private fun portraitBlurSubject(sh: Shot): Boolean =

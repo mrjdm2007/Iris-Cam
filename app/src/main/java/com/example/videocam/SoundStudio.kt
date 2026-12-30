@@ -96,7 +96,7 @@ object SoundStudio {
             .putFloat("gain", s.gainDb).putFloat("ceiling", s.ceilingDb).putInt("lowcut", s.lowCutHz).putFloat("gate", s.gateDb).putInt("hum", s.humHz).putInt("comp", s.compressor).apply()
     }
 
-    private fun slider(c: Context, col: LinearLayout, min: Int, max: Int, value: Int, label: (Int) -> String, set: (Int) -> Unit) {
+    private fun slider(c: Context, col: LinearLayout, min: Int, max: Int, value: Int, label: (Int) -> String, released: () -> Unit = {}, set: (Int) -> Unit) {
         val t = FullPage.text(c, label(value), 13f).apply { setPadding(0, FullPage.dp(c, 16), 0, FullPage.dp(c, 4)) }
         col.addView(t)
         col.addView(SeekBar(c).apply {
@@ -110,7 +110,7 @@ object SoundStudio {
                     set(v + min)
                 }
                 override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) { released() }
             })
         })
     }
@@ -160,10 +160,12 @@ object SoundStudio {
                 previous = now.bands.copyOf()
 
                 val level = section("Level")
-                slider(a, level, -12, 24, now.gainDb.roundToInt(), { "Digital input gain: $it dB" }) { save(a, settings.copy(enabled = true, gainDb = it.toFloat())) }
-                slider(a, level, -12, 0, now.ceilingDb.roundToInt(), { "Hard peak ceiling: $it dBFS" }) { save(a, settings.copy(enabled = true, ceilingDb = it.toFloat())) }
-                slider(a, level, 0, 20, now.lowCutHz / 10, { if (it == 0) "Low cut: Off" else "Low cut: ${it * 10} Hz" }) { save(a, settings.copy(enabled = true, lowCutHz = it * 10)) }
-                slider(a, level, -90, -30, now.gateDb.roundToInt(), { if (it <= -90) "Noise gate: Off" else "Noise gate: below $it dBFS" }) { save(a, settings.copy(enabled = true, gateDb = it.toFloat())) }
+                // moving a slider switches processing on: redraw on release so the header says so
+                val showOn = { if (!now.enabled && settings.enabled) draw(false) }
+                slider(a, level, -12, 24, now.gainDb.roundToInt(), { "Digital input gain: $it dB" }, showOn) { save(a, settings.copy(enabled = true, gainDb = it.toFloat())) }
+                slider(a, level, -12, 0, now.ceilingDb.roundToInt(), { "Hard peak ceiling: $it dBFS" }, showOn) { save(a, settings.copy(enabled = true, ceilingDb = it.toFloat())) }
+                slider(a, level, 0, 20, now.lowCutHz / 10, { if (it == 0) "Low cut: Off" else "Low cut: ${it * 10} Hz" }, showOn) { save(a, settings.copy(enabled = true, lowCutHz = it * 10)) }
+                slider(a, level, -90, -30, now.gateDb.roundToInt(), { if (it <= -90) "Noise gate: Off" else "Noise gate: below $it dBFS" }, showOn) { save(a, settings.copy(enabled = true, gateDb = it.toFloat())) }
                 fun choices(box: LinearLayout, title: String, names: List<String>, values: List<Int>, value: Int, set: (Int) -> Unit) {
                     box.addView(FullPage.text(a, title, 13f).apply { setPadding(0, dp(8), 0, dp(6)) })
                     val r = LinearLayout(a)

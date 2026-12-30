@@ -91,8 +91,12 @@ object PhotoEyeBlur {
         val cx = ex.coerceIn(0f, 1f) * w; val cy = ey.coerceIn(0f, 1f) * h
         val maxD = max(max(hypot(cx, cy), hypot(w - cx, cy)), max(hypot(cx, h - cy), hypot(w - cx, h - cy)))
         val inner = (faceW * w * 0.7f / maxD).coerceIn(0f, 0.4f) // the whole face stays sharp
-        // copy factor, box radius, where the level starts and where it is fully in
-        val levels = listOf(floatArrayOf(2f, 1f, 0.08f, 0.45f), floatArrayOf(4f, 2f, 0.28f, 0.70f), floatArrayOf(8f, 3f, 0.50f, 1.0f))
+        // copy factor, box radius, where the level starts and where it is fully in. Many small, overlapping
+        // steps in blur size, so the change reads as one continuous gradient
+        val levels = listOf(
+            floatArrayOf(2f, 1f, 0.06f, 0.46f), floatArrayOf(2f, 2f, 0.14f, 0.56f), floatArrayOf(4f, 2f, 0.24f, 0.66f),
+            floatArrayOf(4f, 3f, 0.34f, 0.78f), floatArrayOf(8f, 2f, 0.44f, 0.90f), floatArrayOf(8f, 3f, 0.54f, 1.0f)
+        )
         val scale = max(1f, max(src.width, src.height) / 4000f)
         // all copies come from the sharp picture, before it is drawn on
         var cur = src
@@ -111,13 +115,15 @@ object PhotoEyeBlur {
         val out = if (src.isMutable) src else src.copy(src.config ?: Bitmap.Config.ARGB_8888, true) ?: return null
         val canvas = Canvas(out)
         copies.forEachIndexed { i, copy ->
-            val from = max(levels[i][2], inner)
-            val to = max(levels[i][3], inner + 0.35f)
+            val from = max(levels[i][2], inner + 0.03f * i)
+            val to = max(levels[i][3], from + 0.35f)
             val picture = BitmapShader(copy, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
             picture.setLocalMatrix(Matrix().apply { setScale(w / copy.width, h / copy.height) })
-            val mask = RadialGradient(cx, cy, maxD * to,
-                intArrayOf(0, 0, 0x80000000.toInt(), 0xFF000000.toInt()),
-                floatArrayOf(0f, from / to, (from + to) / (2f * to), 1f), Shader.TileMode.CLAMP)
+            // an S-curve sampled finely: no visible ring where a level begins or ends
+            val stops = 16
+            val at = FloatArray(stops + 1) { n -> if (n == 0) 0f else (from + (to - from) * (n - 1) / (stops - 1)) / to }
+            val alpha = IntArray(stops + 1) { n -> if (n == 0) 0 else (smooth(0f, 1f, (n - 1f) / (stops - 1)) * 255f).toInt() shl 24 }
+            val mask = RadialGradient(cx, cy, maxD * to, alpha, at, Shader.TileMode.CLAMP)
             val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
             paint.shader = ComposeShader(picture, mask, PorterDuff.Mode.DST_IN)
             paint.alpha = (minOf(strength, 1f) * 255f).toInt() // below 100 %: mixed with the sharp picture

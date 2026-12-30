@@ -425,8 +425,8 @@ class CropRenderer(
             "if(uDs<2.2){vec2 o=st*0.25;a=texture2D(sTex,vTc+vec2(-o.x,-o.y))+texture2D(sTex,vTc+vec2(o.x,-o.y))+texture2D(sTex,vTc+vec2(-o.x,o.y))+texture2D(sTex,vTc+vec2(o.x,o.y));return a*0.25;}" +
             "vec2 o=st/3.0;for(int j=-1;j<=1;j++){for(int i=-1;i<=1;i++){a+=texture2D(sTex,vTc+vec2(float(i),float(j))*o);}}return a/9.0;}" +
             "void main(){vec4 c=srcTap();float sfg=1.0;" +
-            "if(uRadial>0.001){float k=0.04*uRadial*smoothstep(0.12,0.65,distance(vUp,uEye));vec2 d=vTc-vEye;" +
-            "vec3 a=c.rgb+texture2D(sTex,vEye+d*(1.0-k*0.33)).rgb+texture2D(sTex,vEye+d*(1.0-k*0.66)).rgb+texture2D(sTex,vEye+d*(1.0-k)).rgb;c.rgb=a*0.25;}" +
+            "if(uRadial>0.001){float k=0.04*uRadial*smoothstep(0.08,0.75,distance(vUp,uEye));vec2 d=vTc-vEye;" +
+            "vec3 a=c.rgb;for(int i=1;i<12;i++){a+=texture2D(sTex,vEye+d*(1.0-k*float(i)/11.0)).rgb;}c.rgb=a/12.0;}" +
             "if(uPortrait>0.5){" +
             "float mk=texture2D(uMask,vec2(vUp.x,1.0-vUp.y)).r;float fg=uMatte>0.5?clamp((mk-0.05)/0.90,0.0,1.0):smoothstep(0.36,0.64,mk);sfg=fg;" +
             "if(fg<0.99){c.rgb=mix(c.rgb,mix(bgTone(texture2D(uBlur,vTc).rgb),c.rgb,fg),uPStrength);}}" +
@@ -643,7 +643,7 @@ class CropRenderer(
             run {
                 val nn = System.nanoTime()
                 val dtr = ((nn - radialT) / 1e9f).coerceIn(0f, 0.1f); radialT = nn
-                val want = if (portraitOn && AiModels.thermal < 2 && eyeStampNs != 0L && nn - eyeStampNs < 700_000_000L) 1f else 0f
+                val want = if (segmenter != null && AiModels.thermal < 2 && eyeStampNs != 0L && nn - eyeStampNs < 700_000_000L) 1f else 0f
                 radialAmt += (want - radialAmt).coerceIn(-dtr / 0.6f, dtr / 0.6f)
                 GLES20.glUniform2f(uEyeLoc, eyeTx, eyeTy)
                 GLES20.glUniform1f(uRadial, radialAmt * PhotoEyeBlur.amount)

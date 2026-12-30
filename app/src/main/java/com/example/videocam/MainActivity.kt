@@ -4821,7 +4821,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             choose("Purkinje shift (low-light colour)", ToneFx.PURK_NAMES) { cfg.purkinje = it; cfgDirty = true; store.save("last", cfg); streamChanged() }
         },
         "Performance: ${if (Perf.cores == 0) "Auto" else "${Perf.cores} of ${Perf.total()} cores"}…" to { showPerformanceDialog() },
-        "Colour enhance: ${Enhance.NAMES[cfg.enhanceMode.coerceIn(0, Enhance.NAMES.lastIndex)]}…" to { showEnhanceDialog() },
+        "Colour enhance: ${Enhance.label(cfg.enhanceMode)}…" to { showEnhanceDialog() },
         "Upscale photos: ${if (cfg.upscale) "${cfg.upscaleMp} MP" else "Off"}…" to { showUpscaleDialog() },
         "Location tag: ${if (locationOn()) "On" else "Off"}" to { toggleLocation() },
         "Auto LUT strength: ${if (cfg.autoLut) "On" else "Off"}" to {
@@ -5489,28 +5489,27 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun showEnhanceDialog() {
         val box = settingBox()
-        val about = listOf("Photos are saved as captured", "Levels, shadows, white balance and vibrance", "On-device model picks the colour grade", "Film-like colour in linear light, stronger only on flat or hazy shots", "Two passes: recovers shadows, then adds rich colour and protects skin tones")
+        val modes = listOf(Enhance.OFF, Enhance.PRO)
+        val about = listOf("Photos are saved as captured", "Two passes: recovers shadows, then adds rich colour and protects skin tones")
         val cards = ArrayList<LinearLayout>()
         val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val fine = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun paint() {
             cards.forEachIndexed { i, card ->
-                val on = i == cfg.enhanceMode
+                val on = modes[i] == cfg.enhanceMode
                 card.background = Ui.surface(this, Ui.TILE, 18f, if (on) Ui.ACCENT else Ui.STROKE)
                 (card.getChildAt(0) as TextView).setTextColor(if (on) Ui.ACCENT else Ui.TEXT)
                 card.isSelected = on
             }
             controls.visibility = if (cfg.enhanceMode == Enhance.OFF) View.GONE else View.VISIBLE
-            fine.visibility = if (cfg.enhanceMode == Enhance.AUTO || cfg.enhanceMode == Enhance.RICH) View.VISIBLE else View.GONE
         }
-        Enhance.NAMES.forEachIndexed { i, name ->
+        modes.forEachIndexed { i, mode ->
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(16), dp(12), dp(16), dp(12))
-                addView(Ui.text(this@MainActivity, name, 15f, Ui.TEXT, bold = true))
+                addView(Ui.text(this@MainActivity, Enhance.label(mode), 15f, Ui.TEXT, bold = true))
                 addView(Ui.text(this@MainActivity, about[i], 12f, Ui.MUTED).apply { setPadding(0, dp(2), 0, 0) })
                 setOnClickListener {
-                    cfg.enhanceMode = i
+                    cfg.enhanceMode = mode
                     paint()
                 }
             }
@@ -5518,26 +5517,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
             cards.add(card)
             box.addView(card, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
         }
-        fun tune(title: String, value: Int, set: (Int) -> Unit) =
-            settingSlider(title, -50, 50, value, { if (it > 0) "+$it" else "$it" }, set)
-        fun fill() {
-            controls.removeAllViews()
-            fine.removeAllViews()
-            controls.addView(settingSlider("Strength", 10, 100, cfg.enhanceStrength, { "$it%" }) { cfg.enhanceStrength = it })
-            fine.addView(tune("Shadows", cfg.enhanceShadows) { cfg.enhanceShadows = it })
-            fine.addView(tune("Contrast", cfg.enhanceContrast) { cfg.enhanceContrast = it })
-            fine.addView(tune("Colour", cfg.enhanceColour) { cfg.enhanceColour = it })
-            fine.addView(tune("Warmth", cfg.enhanceWarmth) { cfg.enhanceWarmth = it })
-            fine.addView(Ui.text(this, "Reset adjustments", 13f, Ui.ACCENT, bold = true).apply {
-                setPadding(dp(2), dp(12), dp(2), dp(4))
-                setOnClickListener {
-                    cfg.enhanceShadows = 0; cfg.enhanceContrast = 0; cfg.enhanceColour = 0; cfg.enhanceWarmth = 0
-                    fill()
-                }
-            })
-            controls.addView(fine)
-        }
-        fill()
+        val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
+        controls.addView(settingSlider("Strength", 10, 100, cfg.enhanceStrength, { "$it%" }) { cfg.enhanceStrength = it })
+        controls.addView(settingSlider("Shadow lifting", 0, 100, ui.getInt(Enhance.LIFT_PREF, Enhance.LIFT_DEFAULT), { "$it%" }) {
+            ui.edit().putInt(Enhance.LIFT_PREF, it).apply()
+        })
         box.addView(controls)
         box.addView(settingNote("Applies to saved photos only."))
         paint()
@@ -6475,7 +6459,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         // Face / eye AF only while the focus slider is 40-90% from macro towards infinity (so none for macro or landscapes),
         // none while FOCUS LOCK holds the lens, and none in 1080p 60 portrait video.
         val noScan = cam.afLocked || !hasWindowFocus() || (cfg.mode == 0 && (cam.portraitHeavy() || cam.superSteadyActive()))
-        if ((!cfg.faceAf && !(cfg.mode == 1 && portraitEye())) || cam.manualFocus || !tv.isAvailable || tv.width <= 0 || vertical || noScan) {
+        val videoEyeBlur = cfg.mode == 0 && PhotoEyeBlur.amount > 0f && cam.portraitVideoActive()
+        if ((!cfg.faceAf && !videoEyeBlur && !(cfg.mode == 1 && portraitEye())) || cam.manualFocus || !tv.isAvailable || tv.width <= 0 || vertical || noScan) {
             cam.mlFaceCount = 0
             eyeView.hide()
             eyeFilter.reset()

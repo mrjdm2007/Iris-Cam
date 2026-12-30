@@ -11,7 +11,12 @@ object Enhance {
     const val RICH = 3
     const val PRO = 4
     private const val MAX_PRO = 40
-    val NAMES = listOf("Off", "Auto Enhance", "AI Enhance", "Rich Colour", "AI Shadows + Colour")
+    const val LIFT_PREF = "enhance_lift"
+    const val LIFT_DEFAULT = 30
+    private const val MAX_LIFT = 0.6f // Zero-DCE opacity with the Shadow lifting slider at 100
+
+    fun label(mode: Int) = if (mode == OFF) NAMES[0] else NAMES[1]
+    val NAMES = listOf("Off", "AI Shadows + Colour")
 
     private var model: EnhanceCore.Model? = null
 
@@ -44,10 +49,11 @@ object Enhance {
         // the slider's 100 % is what 40 % used to be: the full effect was oversaturated
         val amount = (strength.coerceIn(0, 100) * MAX_PRO + 50) / 100
         var base = src
-        if (liftShadows && ZeroDce.available()) {
+        val lift = ctx.getSharedPreferences("iris_ui", 0).getInt(LIFT_PREF, LIFT_DEFAULT).coerceIn(0, 100)
+        if (liftShadows && lift > 0 && ZeroDce.available()) {
             val copy = src.copy(Bitmap.Config.ARGB_8888, true)
             if (copy != null) {
-                if (ZeroDce.apply(copy, 0.45f * amount / 100f)) base = copy else copy.recycle()
+                if (ZeroDce.apply(copy, MAX_LIFT * lift / 100f)) base = copy else copy.recycle()
             }
         }
         return try {
@@ -64,9 +70,6 @@ object Enhance {
     /** Returns [src] itself when there is nothing to do. */
     fun apply(ctx: Context, src: Bitmap, mode: Int, strength: Int, tune: IntArray, iso: Int = 100, liftShadows: Boolean = true): Bitmap {
         if (mode == OFF || strength <= 0) return src
-        if (mode == PRO) return twoPass(ctx, src, strength, liftShadows)
-        val t = FloatArray(4) { tune[it] / 50f }
-        val floats = if (mode == RICH) EnhanceCore.richLut(thumb(src, 128), iso, t[0], t[1], t[2], t[3]) else if (mode == AI) model(ctx).lut(thumb(src, EnhanceCore.AI_SIDE)) else EnhanceCore.autoLut(thumb(src, 128), tune[0] / 50f, tune[1] / 50f, tune[2] / 50f, tune[3] / 50f)
-        return CineLut.applyBitmap(src, CineLut.Data(EnhanceCore.N, floats, pure = true), if (mode == RICH) (strength * 100 / 70).coerceAtMost(100) else strength)
+        return twoPass(ctx, src, strength, liftShadows) // the only colour option
     }
 }
