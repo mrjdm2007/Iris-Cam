@@ -142,7 +142,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private lateinit var tPreview: TextView
     private lateinit var tRaw: TextView
     private lateinit var lockChip: TextView
-    private lateinit var statsView: TextView
+    private lateinit var statsView: LoadMeter
     private val statsTick = object : Runnable {
         override fun run() {
             updateStats()
@@ -2148,17 +2148,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         eyeView = EyeBoxView(this)
         root.addView(eyeView, lp(MATCH, MATCH, Gravity.CENTER))
         // live CPU / GPU / RAM load in the very corner: no padding, tiny, colour coded green / yellow / red
-        statsView = TextView(this).apply {
-            textSize = 9.5f
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            fontFeatureSettings = "tnum"
-            includeFontPadding = false
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            background = materialSurface(0xCC121214.toInt(), 10, 0x00000000)
-            setShadowLayer(3f, 0f, 0f, Color.BLACK)
-            isClickable = false
-            isFocusable = false
-        }
+        statsView = LoadMeter(this)
         root.addView(statsView, lp(WRAP, WRAP, Gravity.TOP or Gravity.START).apply { setMargins(dp(6), dp(4), 0, 0) })
         audioAlert = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -3516,24 +3506,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
             statsView.animate().alpha(1f).setDuration(220).start()
         }
         SysStats.update(this)
-        val sb = android.text.SpannableStringBuilder()
-        fun add(text: String, color: Int) {
-            val start = sb.length
-            sb.append(text)
-            sb.setSpan(android.text.style.ForegroundColorSpan(color), start, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
-        fun part(label: String, value: String, color: Int) {
-            if (sb.isNotEmpty()) add("   ", 0)
-            add("$label ", 0xFF9A9AA0.toInt())
-            add(value, color)
-        }
-        part("CPU", "${SysStats.cpu}%", loadColor(SysStats.cpu))
-        part("GPU", "${if (SysStats.gpuEstimated) "~" else ""}${SysStats.gpu}%", loadColor(SysStats.gpu))
-        part("RAM", "${SysStats.ram} MB", Color.WHITE)
         val hot = SysStats.temp >= 43f || thermal >= 3
-        part("TEMP", "${SysStats.temp.toInt()}°C",
-            if (hot) 0xFFFF453A.toInt() else if (SysStats.temp >= 39f || thermal >= 2) 0xFFFFD60A.toInt() else 0xFF4CD964.toInt())
-        statsView.text = sb
+        val warm = SysStats.temp >= 39f || thermal >= 2
+        val total = android.app.ActivityManager.MemoryInfo().also {
+            getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(it) }.totalMem / 1048576f
+        statsView.set(listOf(
+            LoadMeter.Item("CPU", "${SysStats.cpu}", "%", SysStats.cpu / 100f, loadColor(SysStats.cpu)),
+            LoadMeter.Item("GPU", "${if (SysStats.gpuEstimated) "~" else ""}${SysStats.gpu}", "%", SysStats.gpu / 100f, loadColor(SysStats.gpu)),
+            LoadMeter.Item("RAM", "${SysStats.ram}", "MB", if (total > 0f) SysStats.ram / total else 0f, Ui.ACCENT),
+            LoadMeter.Item("TEMP", "${SysStats.temp.toInt()}", "°C", (SysStats.temp - 20f) / 30f,
+                if (hot) 0xFFFF453A.toInt() else if (warm) 0xFFFFD60A.toInt() else 0xFF4CD964.toInt())))
     }
 
     /** TOOLS > Performance: Auto, or a fixed number of worker cores for the heavy work. */
