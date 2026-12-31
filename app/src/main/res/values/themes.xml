@@ -95,7 +95,7 @@
     <style name="Widget.IrisCam.SeekBar" parent="@android:style/Widget.Material.SeekBar">
         <item name="android:progressDrawable">@drawable/seek_track</item>
         <item name="android:thumb">@drawable/seek_thumb</item>
-        <item name="android:thumbOffset">13dp</item>
+        <item name="android:thumbOffset">16dp</item>
         <item name="android:splitTrack">false</item>
         <item name="android:minHeight">18dp</item>
         <item name="android:maxHeight">18dp</item>

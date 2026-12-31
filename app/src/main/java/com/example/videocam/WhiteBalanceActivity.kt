@@ -34,7 +34,8 @@ class WhiteBalanceActivity : Activity() {
         setPadding(dp(16), dp(14), dp(16), dp(14))
         background = if (accent) Fx.gradient(context, Ui.ACCENT, Ui.ACCENT, 22f)
             else Fx.gradient(context, Ui.CARD, Ui.CARD, 22f, Ui.STROKE)
-        if (icon.isNotEmpty()) addView(Ui.text(context, icon, 20f, if (accent) Ui.ON_ACCENT else Ui.ACCENT).apply {
+        if (icon.isNotEmpty()) addView(Ui.text(context, "", 20f, if (accent) Ui.ON_ACCENT else Ui.ACCENT).apply {
+            text = icon
             gravity = Gravity.CENTER
             background = Ui.rounded(context, if (accent) 0x33FFFFFF else Ui.TILE, 22f)
         }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(14) })

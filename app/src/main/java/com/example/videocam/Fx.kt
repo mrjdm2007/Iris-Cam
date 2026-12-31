@@ -47,6 +47,9 @@ object Fx {
         private val colours = android.animation.ArgbEvaluator()
         private var at = if (on) 1f else 0f
         private var slide: ValueAnimator? = null
+        private var stretch = 0f // 0..1: how far the knob is widened under the finger
+        private var squeeze: ValueAnimator? = null
+        private var wasPressed = false
         private var reported = on
         private val report = Runnable { if (on != reported) { reported = on; changed(on) } }
 
@@ -57,14 +60,30 @@ object Fx {
             setOnClickListener {
                 on = !on
                 describe()
+                performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
                 slide?.cancel()
                 slide = ValueAnimator.ofFloat(at, if (on) 1f else 0f).apply {
-                    duration = 180
+                    duration = 240
+                    interpolator = android.view.animation.DecelerateInterpolator(1.8f)
                     addUpdateListener { at = it.animatedValue as Float; invalidate() }
                     start()
                 }
                 removeCallbacks(report)
-                postDelayed(report, 190)
+                postDelayed(report, 250)
+            }
+        }
+
+        override fun drawableStateChanged() {
+            super.drawableStateChanged()
+            // the parent class can call this before our fields exist
+            @Suppress("SENSELESS_COMPARISON")
+            if (colours == null || isPressed == wasPressed) return
+            wasPressed = isPressed
+            squeeze?.cancel()
+            squeeze = ValueAnimator.ofFloat(stretch, if (isPressed) 1f else 0f).apply {
+                duration = 140
+                addUpdateListener { stretch = it.animatedValue as Float; invalidate() }
+                start()
             }
         }
 
@@ -79,7 +98,7 @@ object Fx {
             val w = width.toFloat()
             val h = height.toFloat()
             val gap = h * 0.09f
-            val knob = w * 0.56f
+            val knob = w * (0.56f + 0.09f * stretch)
             paint.color = colours.evaluate(at, 0xFF48484A.toInt(), 0xFF3B7DF6.toInt()) as Int
             c.drawRoundRect(0f, 0f, w, h, h / 2, h / 2, paint)
             paint.color = 0xFFFFFFFF.toInt()

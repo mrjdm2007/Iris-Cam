@@ -5798,7 +5798,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             else -> null
         }
         audioAlert.visibility = if (why == null) View.GONE else View.VISIBLE
-        audioAlert.text = Ui.iconText(this, R.drawable.ic_ui_warning, why, 16, audioAlert.currentTextColor)
+        audioAlert.text = Ui.iconText(this, R.drawable.ic_ui_warning, why.orEmpty(), 16, audioAlert.currentTextColor)
     }
 
     private fun pickAudio() {
