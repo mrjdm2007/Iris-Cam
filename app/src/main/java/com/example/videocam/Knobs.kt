@@ -89,3 +89,76 @@ open class KnobDrawable(
 /** Referenced by name from res/drawable/seek_thumb.xml and switch_thumb.xml. */
 class SeekKnob : KnobDrawable(34, 26, 26, 18, 31, 22)
 class SwitchKnob : KnobDrawable(30, 26, 26, 22, 29, 22)
+
+private const val OFF_GREY = 0xFF48484A.toInt()
+private const val DEAD_GREY = 0xFF55555A.toInt()
+
+/** A pill in the current theme's colour; referenced by name from res/drawable. */
+abstract class ThemePill : Drawable() {
+    protected val d = Resources.getSystem().displayMetrics.density
+    protected val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rect = RectF()
+    protected fun pill(canvas: Canvas, colour: Int) {
+        paint.color = colour
+        rect.set(bounds)
+        canvas.drawRoundRect(rect, rect.height() / 2, rect.height() / 2, paint)
+    }
+    override fun isStateful() = true
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(filter: ColorFilter?) { paint.colorFilter = filter }
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity() = PixelFormat.TRANSLUCENT
+}
+
+/** The filled part of a slider. */
+class SeekFill : ThemePill() {
+    private var enabled = true
+    override fun onStateChange(state: IntArray): Boolean {
+        val now = android.R.attr.state_enabled in state
+        if (now == enabled) return false
+        enabled = now
+        invalidateSelf()
+        return true
+    }
+    override fun draw(canvas: Canvas) = pill(canvas, if (enabled) Ui.FILL else DEAD_GREY)
+}
+
+/** The track of a switch: its colour flows from grey to the theme colour as the knob slides. */
+class SwitchTrack : ThemePill() {
+    private var amount = 0f
+    private var on = false
+    private var enabled = true
+    private val colours = android.animation.ArgbEvaluator()
+    private val anim = ValueAnimator().apply {
+        duration = 250L
+        interpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
+        addUpdateListener { amount = it.animatedValue as Float; invalidateSelf() }
+    }
+
+    override fun onStateChange(state: IntArray): Boolean {
+        enabled = android.R.attr.state_enabled in state
+        val now = android.R.attr.state_checked in state
+        if (now != on) {
+            on = now
+            anim.cancel()
+            if ((callback as? View)?.isShown == true) {
+                anim.setFloatValues(amount, if (on) 1f else 0f)
+                anim.start()
+            } else amount = if (on) 1f else 0f
+        }
+        invalidateSelf()
+        return true
+    }
+
+    override fun jumpToCurrentState() {
+        anim.cancel()
+        amount = if (on) 1f else 0f
+        invalidateSelf()
+    }
+
+    override fun draw(canvas: Canvas) =
+        pill(canvas, colours.evaluate(amount, OFF_GREY, if (enabled) Ui.FILL else DEAD_GREY) as Int)
+
+    override fun getIntrinsicWidth() = (60 * d).toInt()
+    override fun getIntrinsicHeight() = (26 * d).toInt()
+}

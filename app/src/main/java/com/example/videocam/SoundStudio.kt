@@ -220,8 +220,8 @@ object SoundStudio {
         private fun paint(colour: Int, width: Float = 0f) = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colour; strokeWidth = width * d; strokeCap = Paint.Cap.ROUND }
         private val track = paint(0xFF3A3A3C.toInt(), 4f)
         private val zero = paint(0xFF55555A.toInt(), 1f)
-        private val level = paint(0xFF3B7DF6.toInt(), 4f)
-        private val line = paint(0x993B7DF6.toInt(), 2f).apply { style = Paint.Style.STROKE }
+        private val level = paint(Ui.FILL, 4f)
+        private val line = paint((Ui.ACCENT and 0x00FFFFFF) or (0x99 shl 24), 2f).apply { style = Paint.Style.STROKE }
         private val knob = paint(Color.WHITE)
         private val freq = paint(0xFFB0B0B4.toInt()).apply { textSize = 11 * d; textAlign = Paint.Align.CENTER }
         private val gain = paint(Color.WHITE).apply { textSize = 11 * d; textAlign = Paint.Align.CENTER; isFakeBoldText = true }

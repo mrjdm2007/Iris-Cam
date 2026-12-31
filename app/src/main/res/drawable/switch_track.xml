@@ -1,2 +1,2 @@
 <?xml version="1.0" encoding="utf-8"?>
-<selector xmlns:android="http://schemas.android.com/apk/res/android" android:enterFadeDuration="180" android:exitFadeDuration="180"><item android:state_checked="true"><shape android:shape="rectangle"><corners android:radius="100dp"/><solid android:color="@color/ui_fill"/><size android:width="60dp" android:height="26dp"/></shape></item><item><shape android:shape="rectangle"><corners android:radius="100dp"/><solid android:color="#48484A"/><size android:width="60dp" android:height="26dp"/></shape></item></selector>
+<com.example.videocam.SwitchTrack />

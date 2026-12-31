@@ -1020,7 +1020,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (active) Ui.ACCENT else 0x99101012.toInt(),
         20,
         if (active) Ui.ACCENT else 0x2EFFFFFF,
-        if (active) 0x33FFFFFF else 0x33F2B445
+        if (active) 0x33FFFFFF else (Ui.ACCENT and 0x00FFFFFF) or 0x33000000
     )
 
     private fun setActive(t: TextView, on: Boolean) {

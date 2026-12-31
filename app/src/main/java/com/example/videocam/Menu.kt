@@ -26,29 +26,29 @@ object Menu {
     /** [prefixes] pick the rows of a group by how their label starts; anything left over goes under "More". */
     class Section(val title: String, val prefixes: List<String>)
 
-    /** Icon and tile colour by the start of a row's name; anything else gets the neutral "tune" tile. */
+    /** Icon by the start of a row's name; anything else gets the "tune" icon. */
     private val ICONS = listOf(
-        Triple(listOf("JPEG", "Photo preview", "Ultra HDR", "Upscale", "HDR", "Colour enhance"), R.drawable.ic_ui_photo, 0xFF3B7DF6),
-        Triple(listOf("Video preview", "Super steady", "Dolly", "Monitoring"), R.drawable.ic_ui_play, 0xFF5E5CE6),
-        Triple(listOf("Autofocus", "Anti-flicker", "Highlight-weighted", "ZSL", "Gentle"), R.drawable.ic_ui_target, 0xFF2E9E5B),
-        Triple(listOf("Lens", "2x", "1.4x", "Portrait"), R.drawable.ic_ui_frame, 0xFF1F8A99),
-        Triple(listOf("Flash", "Performance"), R.drawable.ic_ui_bolt, 0xFFD9822B),
-        Triple(listOf("Screen Light", "Lighting"), R.drawable.ic_ui_bulb, 0xFFB8901F),
-        Triple(listOf("Sound"), R.drawable.ic_ui_mic, 0xFFC2476B),
-        Triple(listOf("Phone capabilities"), R.drawable.ic_ui_phone, 0xFF6E6E73),
-        Triple(listOf("Location"), R.drawable.ic_ui_pin, 0xFFC2483D),
-        Triple(listOf("Settings guide", "Privacy", "Credits", "Check for"), R.drawable.ic_ui_info, 0xFF6E6E73),
-        Triple(listOf("Appearance", "App UI", "Edit layout", "Smart file"), R.drawable.ic_ui_edit, 0xFF8E5BC7),
-        Triple(listOf("Grid", "Histogram", "Load"), R.drawable.ic_ui_grid, 0xFF4A6FA5),
-        Triple(listOf("Reset"), R.drawable.ic_ui_repeat, 0xFFC2483D)
+        Pair(listOf("JPEG", "Photo preview", "Ultra HDR", "Upscale", "HDR", "Colour enhance"), R.drawable.ic_ui_photo),
+        Pair(listOf("Video preview", "Super steady", "Dolly", "Monitoring"), R.drawable.ic_ui_play),
+        Pair(listOf("Autofocus", "Anti-flicker", "Highlight-weighted", "ZSL", "Gentle"), R.drawable.ic_ui_target),
+        Pair(listOf("Lens", "2x", "1.4x", "Portrait"), R.drawable.ic_ui_frame),
+        Pair(listOf("Flash", "Performance"), R.drawable.ic_ui_bolt),
+        Pair(listOf("Screen Light", "Lighting"), R.drawable.ic_ui_bulb),
+        Pair(listOf("Sound"), R.drawable.ic_ui_mic),
+        Pair(listOf("Phone capabilities"), R.drawable.ic_ui_phone),
+        Pair(listOf("Location"), R.drawable.ic_ui_pin),
+        Pair(listOf("Settings guide", "Privacy", "Credits", "Check for"), R.drawable.ic_ui_info),
+        Pair(listOf("Appearance", "App UI", "Edit layout", "Smart file"), R.drawable.ic_ui_edit),
+        Pair(listOf("Grid", "Histogram", "Load"), R.drawable.ic_ui_grid),
+        Pair(listOf("Reset"), R.drawable.ic_ui_repeat)
     )
 
     private fun iconTile(a: Activity, name: String): View {
         val match = ICONS.firstOrNull { e -> e.first.any { name.startsWith(it) } }
         return android.widget.ImageView(a).apply {
             setImageResource(match?.second ?: R.drawable.ic_ui_tune)
-            imageTintList = android.content.res.ColorStateList.valueOf(-1)
-            background = Ui.rounded(a, match?.third?.toInt() ?: 0xFF55555A.toInt(), 9f)
+            imageTintList = android.content.res.ColorStateList.valueOf(Ui.ACCENT)
+            background = Ui.rounded(a, Ui.TILE, 10f)
             val p = Ui.dp(a, 6)
             setPadding(p, p, p, p)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -104,7 +104,7 @@ object Menu {
                 }
                 line.addView(toggle)
             } else {
-                line.addView(Ui.text(a, if (value.isEmpty()) "›" else value, if (value.isEmpty()) 20f else 13f, Ui.MUTED).apply {
+                line.addView(Ui.text(a, if (value.isEmpty()) "›" else value, if (value.isEmpty()) 20f else 13f, if (value.isEmpty() || value == "Off") Ui.MUTED else Ui.ACCENT).apply {
                     gravity = Gravity.END
                     setPadding(dp(12), 0, dp(2), 0)
                     maxWidth = dp(170)
@@ -124,8 +124,8 @@ object Menu {
             } + ("More" to left)
             for ((heading, rows) in groups) {
                 if (rows.isEmpty()) continue
-                list.addView(Ui.text(a, heading.uppercase(), 11f, Ui.MUTED, bold = true).apply { letterSpacing = 0.12f; setPadding(dp(16), dp(18), 0, dp(8)) })
-                val card = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; background = Ui.rounded(a, Ui.CARD, 18f); clipToOutline = true }
+                list.addView(Ui.text(a, heading.uppercase(), 11f, Ui.ACCENT, bold = true).apply { letterSpacing = 0.12f; setPadding(dp(16), dp(18), 0, dp(8)) })
+                val card = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; background = Ui.surface(a, Ui.CARD, 20f, Ui.STROKE); clipToOutline = true }
                 rows.forEachIndexed { i, r ->
                     if (i > 0) card.addView(View(a).apply { setBackgroundColor(Ui.STROKE) },
                         LinearLayout.LayoutParams(Ui.MATCH, 1).apply { leftMargin = dp(if (iconed) 60 else 16) })
@@ -270,8 +270,8 @@ object Menu {
                             val time = (320 * Themes.speed).toLong()
                             val ease = android.view.animation.DecelerateInterpolator(2.2f)
                             settling = true
-                            pageOf(other)?.animate()?.translationX(if (go) 0f else dir * width)?.setDuration(time)?.setInterpolator(ease)?.start()
-                            page.animate().translationX(if (go) -dir * width else 0f).setDuration(time).setInterpolator(ease).withEndAction {
+                            pageOf(other)?.animate()?.translationX(if (go) 0f else dir * width)?.setDuration(time)?.setInterpolator(ease)?.withLayer()?.start()
+                            page.animate().translationX(if (go) -dir * width else 0f).withLayer().setDuration(time).setInterpolator(ease).withEndAction {
                                 if (go) {
                                     w.setWindowAnimations(none)
                                     other.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)

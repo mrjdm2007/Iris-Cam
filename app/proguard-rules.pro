@@ -12,3 +12,5 @@
 -dontobfuscate
 -keep class com.example.videocam.SeekKnob { <init>(); }
 -keep class com.example.videocam.SwitchKnob { <init>(); }
+-keep class com.example.videocam.SeekFill { <init>(); }
+-keep class com.example.videocam.SwitchTrack { <init>(); }

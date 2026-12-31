@@ -30,6 +30,9 @@ object Ui {
     var STROKE = 0xFF2C2C2F.toInt()
     var ACCENT = 0xFFF2B445.toInt()
     var ON_ACCENT = 0xFF1B1300.toInt()
+    /** The theme accent, deepened so the white knob of switches and sliders stands out on it. */
+    val FILL: Int get() = android.graphics.Color.rgb(
+        android.graphics.Color.red(ACCENT) * 7 / 10, android.graphics.Color.green(ACCENT) * 7 / 10, android.graphics.Color.blue(ACCENT) * 7 / 10)
     const val TEXT = 0xFFECECEC.toInt()
     const val BODY = 0xFFCCCCCE.toInt()
     var MUTED = 0xFF929296.toInt()
@@ -195,7 +198,7 @@ object Ui {
         }
         val sla = android.animation.StateListAnimator()
         sla.addState(intArrayOf(android.R.attr.state_pressed), anim(depth, 90, android.view.animation.DecelerateInterpolator()))
-        sla.addState(intArrayOf(), anim(1f, 170, android.view.animation.DecelerateInterpolator(2f)))
+        sla.addState(intArrayOf(), anim(1f, 260, android.view.animation.PathInterpolator(0.3f, 1.3f, 0.5f, 1f)))
         v.stateListAnimator = sla
     }
 
@@ -216,8 +219,8 @@ object Ui {
         if (root.alpha < 1f || Themes.speed == 0f) return
         root.alpha = 0f
         root.translationY = root.resources.displayMetrics.density * 8f
-        root.animate().alpha(1f).translationY(0f).setStartDelay(40L).setDuration(240)
-            .setInterpolator(android.view.animation.DecelerateInterpolator(2f)).start()
+        root.animate().alpha(1f).translationY(0f).setStartDelay(0L).setDuration((240 * Themes.speed).toLong()).withLayer()
+            .setInterpolator(android.view.animation.PathInterpolator(0.05f, 0.7f, 0.1f, 1f)).start()
     }
 
     // ---------- dialogs ----------
@@ -295,12 +298,6 @@ object Ui {
     fun sheet(dialog: android.app.Dialog) {
         val w = dialog.window ?: return
         styleDone(dialog)
-        w.decorView.post {
-            fun list(v: android.view.View): ViewGroup? = if (v is android.widget.ScrollView) v.getChildAt(0) as? ViewGroup
-                else (v as? ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { list(g.getChildAt(it)) } }
-            val found = list(w.decorView)
-            if (found != null) Fx.stagger(found, 25) else w.decorView.findViewById<android.view.View>(android.R.id.content)?.let { enter(it) }
-        }
         val c = dialog.context
         val m = c.resources.displayMetrics
         val landscape = m.widthPixels > m.heightPixels
@@ -326,7 +323,7 @@ object Ui {
             }
         }
         track(dialog)
-        w.decorView.post { applyPressFx(w.decorView); w.findViewById<View>(android.R.id.content)?.let { enter(it) } }
+        w.decorView.post { applyPressFx(w.decorView) }
     }
 
     /** A pick-one list in the app's style: one rounded row per choice. Replaces the plain system list dialog. */

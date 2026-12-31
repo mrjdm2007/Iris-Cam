@@ -117,7 +117,7 @@ object LightingPicker {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(8), dp(6), dp(8), dp(6))
-                if (i == selected) setBackgroundColor(0x33F2B445)
+                if (i == selected) setBackgroundColor((Ui.ACCENT and 0x00FFFFFF) or 0x33000000)
                 else {
                     val tv = android.util.TypedValue()
                     if (activity.theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)) setBackgroundResource(tv.resourceId)

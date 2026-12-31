@@ -25,7 +25,7 @@ object Fx {
         for (i in 0 until group.childCount) group.getChildAt(i).apply {
             alpha = 0f
             translationY = Ui.dp(context, 20).toFloat()
-            animate().alpha(1f).translationY(0f).setStartDelay(minOf(i, 10) * (stepMs * Themes.speed).toLong()).setDuration((300 * Themes.speed).toLong())
+            animate().alpha(1f).translationY(0f).setStartDelay(minOf(i, 10) * (stepMs * Themes.speed).toLong()).setDuration((300 * Themes.speed).toLong()).withLayer()
                 .setInterpolator(DecelerateInterpolator(2f)).start()
         }
     }
@@ -99,7 +99,7 @@ object Fx {
             val h = height.toFloat()
             val gap = h * 0.09f
             val knob = w * (0.56f + 0.09f * stretch)
-            paint.color = colours.evaluate(at, 0xFF48484A.toInt(), 0xFF3B7DF6.toInt()) as Int
+            paint.color = colours.evaluate(at, 0xFF48484A.toInt(), Ui.FILL) as Int
             c.drawRoundRect(0f, 0f, w, h, h / 2, h / 2, paint)
             paint.color = 0xFFFFFFFF.toInt()
             val x = gap + at * (w - knob - gap * 2)
