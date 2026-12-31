@@ -29,7 +29,7 @@ class WhiteBalanceActivity : Activity() {
 
     private fun dp(v: Int) = Ui.dp(this, v)
 
-    private fun card(title: String, sub: String, accent: Boolean = false, icon: String = "", tap: (() -> Unit)? = null) = LinearLayout(this).apply {
+    private fun card(title: String, sub: String, accent: Boolean = false, icon: CharSequence = "", tap: (() -> Unit)? = null) = LinearLayout(this).apply {
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(16), dp(14), dp(16), dp(14))
         background = if (accent) Fx.gradient(context, Ui.ACCENT, Ui.ACCENT, 22f)
@@ -86,7 +86,7 @@ class WhiteBalanceActivity : Activity() {
         switchRow.addView(Fx.Toggle(this, auto) { on -> WbStore.setAuto(this, on); build(false) })
         add(switchRow)
         add(card("Calibrate all lenses", "Hold this phone facing a colour checker once; the lenses follow one after another.", accent = true, icon = "◎") { calibrate(lenses) })
-        add(card("Show colour checker", "Use this phone's screen as the target for another camera.", icon = "▦") { startActivity(Intent(this, ColourCheckerActivity::class.java)) })
+        add(card("Show colour checker", "Use this phone's screen as the target for another camera.", icon = Ui.iconText(this, R.drawable.ic_ui_grid, sizeDp = 22, colour = Ui.ACCENT)) { startActivity(Intent(this, ColourCheckerActivity::class.java)) })
 
         add(Ui.sectionLabel(this, "Lenses (tap to calibrate one)"))
         lenses.forEach { id ->

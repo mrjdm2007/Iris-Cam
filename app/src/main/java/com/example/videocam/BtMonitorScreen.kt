@@ -45,8 +45,7 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
     private val value = text("", 22f)
     private val bar = SeekBar(a).apply {
         max = 1000
-        progressTintList = android.content.res.ColorStateList.valueOf(Ui.ACCENT)
-        thumbTintList = android.content.res.ColorStateList.valueOf(Ui.ACCENT)
+        splitTrack = false
     }
     private val tools = LinearLayout(a)
     private val smart = LinearLayout(a) // smart focus targets, on their own scrolling row
@@ -69,8 +68,8 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
     private val player = BtPlayer()
     private val spinner = PulseView(a).apply { connecting = true }
     private val exit = text("Disconnect", 14f)
-    private val mute = text("🔊", 22f).apply { contentDescription = "Sound on" }
-    private val fullButton = text("⛶", 24f).apply { contentDescription = "Full screen"; gravity = Gravity.CENTER }
+    private val mute = text("", 22f).apply { text = Ui.iconText(a, R.drawable.ic_ui_volume_on, sizeDp = 24, colour = Color.WHITE); contentDescription = "Sound on" }
+    private val fullButton = text("", 24f).apply { text = Ui.iconText(a, R.drawable.ic_ui_fullscreen, sizeDp = 26, colour = Color.WHITE); contentDescription = "Full screen"; gravity = Gravity.CENTER }
     private val bottom = FrameLayout(a)
     private var full = false
     @Volatile private var waiting = true
@@ -155,7 +154,7 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         }
     }
     private val gridButton = chipText().apply { text = "Grid"; setOnClickListener { grid.lines = !grid.lines; grid.invalidate() } }
-    private val chatButton = chipText().apply { text = "💬 Chat"; setOnClickListener { seenChat = chatLines.lastOrNull()?.id ?: seenChat; text = "💬 Chat"; chatSheet.show(chatLines) } }
+    private val chatButton = chipText().apply { text = chatLabel("Chat"); setOnClickListener { seenChat = chatLines.lastOrNull()?.id ?: seenChat; text = chatLabel("Chat"); chatSheet.show(chatLines) } }
 
     private var locked = false
     private val lockButton = chipText().apply { text = "Lock"; setOnClickListener { locked = !locked; text = if (locked) "Unlock" else "Lock" } }
@@ -170,8 +169,7 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         if (chatSheet.isOpen) { chatSheet.update(chatLines); seenChat = last.id }
         else if (last.id > seenChat && last.from != "Monitor") {
             val n = chatLines.count { it.id > seenChat && it.from != "Monitor" }
-            val label = "💬 Chat ($n)"
-            if (chatButton.text.toString() != label) { chatButton.text = label; chatButton.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); chatButton.scaleX = 1.3f; chatButton.scaleY = 1.3f; chatButton.animate().scaleX(1f).scaleY(1f).setDuration(300).start() }
+            if (!chatButton.text.endsWith("Chat ($n)")) { chatButton.text = chatLabel("Chat ($n)"); chatButton.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); chatButton.scaleX = 1.3f; chatButton.scaleY = 1.3f; chatButton.animate().scaleX(1f).scaleY(1f).setDuration(300).start() }
         }
     }
 
@@ -243,6 +241,8 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
         }
     }
 
+    private fun chatLabel(t: String) = Ui.iconText(a, R.drawable.ic_ui_chat, t, 14, Color.WHITE)
+
     private fun text(t: String, size: Float) = TextView(a).apply { text = t; textSize = size; setTextColor(Color.WHITE) }
 
     private fun pill(t: String, tap: () -> Unit) = text(t, 14f).apply {
@@ -310,7 +310,7 @@ class BtMonitorScreen(private val a: Activity, private var control: BtLink, priv
             com.google.android.material.dialog.MaterialAlertDialogBuilder(a).setTitle("Disconnect from the camera?")
                 .setPositiveButton("Disconnect") { _, _ -> onExit() }.setNegativeButton("Stay", null).show().also { Ui.sheet(it) }
         }
-        mute.setOnClickListener { player.muted = !player.muted; mute.text = if (player.muted) "🔇" else "🔊"; mute.contentDescription = if (player.muted) "Sound off" else "Sound on" }
+        mute.setOnClickListener { player.muted = !player.muted; mute.text = Ui.iconText(a, if (player.muted) R.drawable.ic_ui_volume_off else R.drawable.ic_ui_volume_on, sizeDp = 24, colour = Color.WHITE); mute.contentDescription = if (player.muted) "Sound off" else "Sound on" }
         fullButton.setOnClickListener { setFull(true) }
         bottom.addView(exit, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL or Gravity.START))
         bottom.addView(mute, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL or Gravity.END))

@@ -63,17 +63,25 @@ class ChatSheet(private val a: Activity, private val me: String, private val sen
         titles.addView(Ui.text(a, "Crew chat", 18f, Ui.TEXT, bold = true))
         titles.addView(Ui.text(a, "● You are $me", 12f, Ui.GOOD).apply { setPadding(0, dp(4), 0, 0) })
         head.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
-        head.addView(pill("✕", 0x33000000, Ui.TEXT) { dialog?.dismiss() })
+        head.addView(pill("", 0x33000000, Ui.TEXT) { dialog?.dismiss() }.apply { text = Ui.iconText(a, R.drawable.ic_ui_close, colour = Ui.TEXT); contentDescription = "Close" })
         page.addView(head)
-        empty = Ui.text(a, "💬\nNo messages yet\nTap a quick reply to start", 14f, Ui.MUTED, lineSpacing = 1.4f).apply { gravity = Gravity.CENTER }
+        empty = Ui.text(a, "No messages yet\nTap a quick reply to start", 14f, Ui.MUTED, lineSpacing = 1.4f).apply {
+            gravity = Gravity.CENTER
+            setCompoundDrawablesWithIntrinsicBounds(0, R.drawable.ic_ui_chat, 0, 0)
+            compoundDrawableTintList = android.content.res.ColorStateList.valueOf(Ui.MUTED)
+            compoundDrawablePadding = dp(10)
+        }
         val middle = android.widget.FrameLayout(a)
         middle.addView(scroll, android.widget.FrameLayout.LayoutParams(-1, -1))
         middle.addView(empty, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
         page.addView(middle, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(8) })
         val quick = LinearLayout(a)
-        listOf("✋ Stand by" to "Stand by", "🎬 Action" to "Action", "✂️ Cut" to "Cut", "🔁 One more" to "One more",
-            "🎯 Check focus" to "Check focus", "🖼 Check frame" to "Check frame", "👍 OK" to "OK 👍").forEach { (label, q) ->
-            quick.addView(pill(label, Ui.TILE, Ui.ACCENT) { send(q) }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
+        listOf(Triple(R.drawable.ic_ui_pause, "Stand by", "Stand by"), Triple(R.drawable.ic_ui_clap, "Action", "Action"),
+            Triple(R.drawable.ic_ui_cut, "Cut", "Cut"), Triple(R.drawable.ic_ui_repeat, "One more", "One more"),
+            Triple(R.drawable.ic_ui_target, "Check focus", "Check focus"), Triple(R.drawable.ic_ui_frame, "Check frame", "Check frame"),
+            Triple(R.drawable.ic_ui_check, "OK", "OK")).forEach { (icon, label, q) ->
+            quick.addView(pill(label, Ui.TILE, Ui.ACCENT) { send(q) }.apply { text = Ui.iconText(a, icon, label, 16, Ui.ACCENT) },
+                LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
         }
         page.addView(HorizontalScrollView(a).apply { isHorizontalScrollBarEnabled = false; addView(quick) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         val row = LinearLayout(a).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -87,7 +95,7 @@ class ChatSheet(private val a: Activity, private val me: String, private val sen
         val submit = { if (input.text.isNotBlank()) { send(input.text.toString().replace('\n', ' ')); input.setText("") } }
         input.setOnEditorActionListener { _, id, _ -> if (id == EditorInfo.IME_ACTION_SEND) { submit(); true } else false }
         row.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
-        row.addView(pill("➤", Ui.ACCENT, Ui.ON_ACCENT) { submit() }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
+        row.addView(pill("", Ui.ACCENT, Ui.ON_ACCENT) { submit() }.apply { text = Ui.iconText(a, R.drawable.ic_ui_send, colour = Ui.ON_ACCENT); contentDescription = "Send" }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
         page.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         Fx.stagger(page, 45)
 

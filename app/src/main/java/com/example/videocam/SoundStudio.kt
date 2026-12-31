@@ -84,7 +84,7 @@ object SoundStudio {
         val saved = p.getString("bands", null)?.split(',')?.mapNotNull { it.toFloatOrNull() }
         settings = AudioSettings(
             p.getBoolean("on", false),
-            if (saved?.size == AudioDsp.FREQS.size) saved.toFloatArray() else FloatArray(AudioDsp.FREQS.size),
+            AudioDsp.fit(saved),
             p.getFloat("gain", 0f), p.getFloat("ceiling", -1f), p.getInt("lowcut", 0), p.getFloat("gate", -90f),
             p.getInt("hum", 0), p.getInt("comp", 0)
         )
@@ -97,16 +97,28 @@ object SoundStudio {
     }
 
     private fun slider(c: Context, col: LinearLayout, min: Int, max: Int, value: Int, label: (Int) -> String, released: () -> Unit = {}, set: (Int) -> Unit) {
-        val t = FullPage.text(c, label(value), 13f).apply { setPadding(0, FullPage.dp(c, 16), 0, FullPage.dp(c, 4)) }
-        col.addView(t)
+        val name = FullPage.text(c, "", 14f)
+        val amount = FullPage.text(c, "", 14f, Ui.ACCENT).apply { typeface = android.graphics.Typeface.DEFAULT_BOLD }
+        fun show(v: Int) {
+            val s = label(v)
+            name.text = s.substringBefore(": ")
+            amount.text = s.substringAfter(": ", "")
+        }
+        show(value)
+        col.addView(LinearLayout(c).apply {
+            setPadding(0, FullPage.dp(c, 16), 0, FullPage.dp(c, 4))
+            addView(name, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(amount)
+        })
         col.addView(SeekBar(c).apply {
             Fx.tint(this)
             this.max = max - min
+            contentDescription = label(value).substringBefore(": ")
             progress = (value - min).coerceIn(0, max - min)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, v: Int, fromUser: Boolean) {
                     if (!fromUser) return
-                    t.text = label(v + min)
+                    show(v + min)
                     set(v + min)
                 }
                 override fun onStartTrackingTouch(s: SeekBar?) {}
@@ -123,6 +135,7 @@ object SoundStudio {
             val rows = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
             col.addView(rows)
             var previous = s.bands.copyOf()
+            var redraw: () -> Unit = {}
             fun draw(animateAll: Boolean) {
                 val now = settings
                 rows.removeAllViews()
@@ -137,7 +150,7 @@ object SoundStudio {
                 val head = section("Processing")
                 val line = LinearLayout(a).apply { gravity = Gravity.CENTER_VERTICAL }
                 line.addView(Ui.text(a, if (now.enabled) "On: your settings shape the recording" else "Off: audio is recorded untouched", 14f, Ui.TEXT, lineSpacing = 1.2f), LinearLayout.LayoutParams(0, -2, 1f))
-                line.addView(Fx.Toggle(a, now.enabled) { on -> save(a, settings.copy(enabled = on)); draw(false) })
+                line.addView(Fx.Toggle(a, now.enabled) { on -> save(a, settings.copy(enabled = on)); redraw() })
                 head.addView(line)
 
                 val inputs = section("Input")
@@ -150,18 +163,18 @@ object SoundStudio {
                     chips.addView(Ui.text(a, name, 13f, if (on) Ui.ON_ACCENT else Ui.TEXT, bold = true).apply {
                         setPadding(dp(14), dp(10), dp(14), dp(10))
                         background = Ui.surface(a, if (on) Ui.ACCENT else Ui.TILE, 20f)
-                        setOnClickListener { previous = settings.bands.copyOf(); save(a, settings.copy(enabled = true, bands = bands.copyOf())); rows.post { draw(false) } }
+                        setOnClickListener { previous = settings.bands.copyOf(); save(a, settings.copy(enabled = true, bands = bands.copyOf())); redraw() }
                         Ui.pressFx(this)
                     }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
                 }
                 tone.addView(android.widget.HorizontalScrollView(a).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
-                tone.addView(EqView(a, now.bands.copyOf(), previous) { previous = it.copyOf(); save(a, settings.copy(enabled = true, bands = it.copyOf())); rows.post { draw(false) } },
-                    LinearLayout.LayoutParams(-1, dp(210)).apply { topMargin = dp(12) })
+                tone.addView(EqView(a, now.bands.copyOf(), previous) { previous = it.copyOf(); save(a, settings.copy(enabled = true, bands = it.copyOf())); redraw() },
+                    LinearLayout.LayoutParams(-1, dp(230)).apply { topMargin = dp(12) })
                 previous = now.bands.copyOf()
 
                 val level = section("Level")
                 // moving a slider switches processing on: redraw on release so the header says so
-                val showOn = { if (!now.enabled && settings.enabled) draw(false) }
+                val showOn = { if (!now.enabled && settings.enabled) redraw() }
                 slider(a, level, -12, 24, now.gainDb.roundToInt(), { "Digital input gain: $it dB" }, showOn) { save(a, settings.copy(enabled = true, gainDb = it.toFloat())) }
                 slider(a, level, -12, 0, now.ceilingDb.roundToInt(), { "Hard peak ceiling: $it dBFS" }, showOn) { save(a, settings.copy(enabled = true, ceilingDb = it.toFloat())) }
                 slider(a, level, 0, 20, now.lowCutHz / 10, { if (it == 0) "Low cut: Off" else "Low cut: ${it * 10} Hz" }, showOn) { save(a, settings.copy(enabled = true, lowCutHz = it * 10)) }
@@ -175,7 +188,7 @@ object SoundStudio {
                             gravity = Gravity.CENTER
                             setPadding(0, dp(10), 0, dp(10))
                             background = Ui.surface(a, if (on) Ui.ACCENT else Ui.TILE, 20f)
-                            setOnClickListener { set(values[i]); draw(false) }
+                            setOnClickListener { set(values[i]); redraw() }
                         }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
                     }
                     box.addView(r)
@@ -187,9 +200,11 @@ object SoundStudio {
                 choices(clean, "Compressor: evens out quiet and loud sounds", listOf("Off", "Light", "Medium", "Strong"), listOf(0, 1, 2, 3), now.compressor) {
                     save(a, settings.copy(enabled = true, compressor = it))
                 }
-                rows.addView(FullPage.row(a, "Reset sound settings") { save(a, AudioSettings()); draw(false) })
+                rows.addView(FullPage.row(a, "Reset sound settings") { save(a, AudioSettings()); redraw() })
                 if (animateAll) Fx.stagger(rows, 70)
             }
+            // rebuilding while a touch is still being handled crashes, so redraws wait for the next frame
+            redraw = { rows.post { draw(false) } }
             draw(!entered)
             entered = true
         }
@@ -202,44 +217,54 @@ object SoundStudio {
             android.animation.ValueAnimator.ofFloat(0f, 1f).apply { duration = 350; addUpdateListener { grow = it.animatedValue as Float; invalidate() } }.start()
         }
         private val d = c.resources.displayMetrics.density
-        private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF47474B.toInt(); strokeWidth = 3 * d }
-        private val bar = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.ACCENT; strokeWidth = 5 * d }
-        private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.LTGRAY; textSize = 8 * d; textAlign = Paint.Align.CENTER }
-        private val top = 16 * d
-        private fun bottom() = height - 18 * d
+        private fun paint(colour: Int, width: Float = 0f) = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colour; strokeWidth = width * d; strokeCap = Paint.Cap.ROUND }
+        private val track = paint(0xFF3A3A3C.toInt(), 4f)
+        private val zero = paint(0xFF55555A.toInt(), 1f)
+        private val level = paint(0xFF3B7DF6.toInt(), 4f)
+        private val line = paint(0x993B7DF6.toInt(), 2f).apply { style = Paint.Style.STROKE }
+        private val knob = paint(Color.WHITE)
+        private val freq = paint(0xFFB0B0B4.toInt()).apply { textSize = 11 * d; textAlign = Paint.Align.CENTER }
+        private val gain = paint(Color.WHITE).apply { textSize = 11 * d; textAlign = Paint.Align.CENTER; isFakeBoldText = true }
+        private val curve = android.graphics.Path()
+        private val pill = android.graphics.RectF()
+        private val names = AudioDsp.FREQS.map { if (it >= 1000) "${it / 1000}k" else "$it" }
+        private val top = 26 * d
+        private fun bottom() = height - 26 * d
 
         override fun onDraw(c: Canvas) {
             val w = width / bands.size.toFloat()
             val mid = (top + bottom()) / 2
-            val curve = android.graphics.Path()
-            val xs = FloatArray(bands.size) { w * it + w / 2 }
-            val ys = FloatArray(bands.size) { mid - (from[it] + (bands[it] - from[it]) * grow) / 12f * (bottom() - top) / 2 }
-            curve.moveTo(xs[0], ys[0])
-            for (i in 1 until bands.size) curve.cubicTo(xs[i - 1] + w / 2, ys[i - 1], xs[i] - w / 2, ys[i], xs[i], ys[i])
-            for (i in bands.indices) c.drawLine(xs[i], top, xs[i], bottom(), track)
-            c.drawLine(0f, mid, width.toFloat(), mid, track)
-            val area = android.graphics.Path(curve).apply { lineTo(xs.last(), bottom()); lineTo(xs[0], bottom()); close() }
-            val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = android.graphics.LinearGradient(0f, top, 0f, bottom(), 0x88F2B445.toInt(), 0x00F2B445, android.graphics.Shader.TileMode.CLAMP) }
-            c.drawPath(area, fill)
-            c.drawPath(curve, Paint(bar).apply { style = Paint.Style.STROKE; strokeWidth = 3 * d })
+            val half = (bottom() - top) / 2
+            fun x(i: Int) = w * i + w / 2
+            fun y(i: Int) = mid - (from[i] + (bands[i] - from[i]) * grow) / 12f * half
+            c.drawLine(0f, mid, width.toFloat(), mid, zero)
+            curve.rewind()
+            curve.moveTo(x(0), y(0))
+            for (i in 1 until bands.size) curve.cubicTo(x(i - 1) + w / 2, y(i - 1), x(i) - w / 2, y(i), x(i), y(i))
             for (i in bands.indices) {
-                if (i == held) c.drawCircle(xs[i], ys[i], 11 * d, Paint(bar).apply { alpha = 70 })
-                c.drawCircle(xs[i], ys[i], 4.5f * d, bar)
-                val f = AudioDsp.FREQS[i]
-                c.drawText(if (f >= 1000) "${(f / 1000f).toString().removeSuffix(".0")}k" else "$f", xs[i], height - 5 * d, label)
-                c.drawText("${bands[i].roundToInt()}", xs[i], 10 * d, label)
+                c.drawLine(x(i), top, x(i), bottom(), track)
+                c.drawLine(x(i), mid, x(i), y(i), level)
+            }
+            c.drawPath(curve, line)
+            for (i in bands.indices) {
+                // the same white pill as the sliders
+                val grown = if (i == held) 1.25f else 1f
+                pill.set(x(i) - 11 * d * grown, y(i) - 8 * d * grown, x(i) + 11 * d * grown, y(i) + 8 * d * grown)
+                c.drawRoundRect(pill, 8 * d * grown, 8 * d * grown, knob)
+                val db = bands[i].roundToInt()
+                c.drawText(if (db > 0) "+$db" else "$db", x(i), 12 * d, gain)
+                c.drawText(names[i], x(i), height - 6 * d, freq)
             }
         }
 
         override fun onTouchEvent(e: MotionEvent): Boolean {
-            if (width == 0 || bottom() <= top) return false
             parent.requestDisallowInterceptTouchEvent(true)
             val i = (e.x / (width / bands.size.toFloat())).toInt().coerceIn(0, bands.size - 1)
             bands[i] = (((top + bottom()) / 2 - e.y) / ((bottom() - top) / 2) * 12f).coerceIn(-12f, 12f).roundToInt().toFloat()
             grow = 1f
             held = if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) -1 else i
             invalidate()
-            if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) changed(bands)
+            if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) { val done = bands.copyOf(); post { changed(done) } }
             return true
         }
     }

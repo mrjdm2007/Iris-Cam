@@ -26,6 +26,35 @@ object Menu {
     /** [prefixes] pick the rows of a group by how their label starts; anything left over goes under "More". */
     class Section(val title: String, val prefixes: List<String>)
 
+    /** Icon and tile colour by the start of a row's name; anything else gets the neutral "tune" tile. */
+    private val ICONS = listOf(
+        Triple(listOf("JPEG", "Photo preview", "Ultra HDR", "Upscale", "HDR", "Colour enhance"), R.drawable.ic_ui_photo, 0xFF3B7DF6),
+        Triple(listOf("Video preview", "Super steady", "Dolly", "Monitoring"), R.drawable.ic_ui_play, 0xFF5E5CE6),
+        Triple(listOf("Autofocus", "Anti-flicker", "Highlight-weighted", "ZSL", "Gentle"), R.drawable.ic_ui_target, 0xFF2E9E5B),
+        Triple(listOf("Lens", "2x", "1.4x", "Portrait"), R.drawable.ic_ui_frame, 0xFF1F8A99),
+        Triple(listOf("Flash", "Performance"), R.drawable.ic_ui_bolt, 0xFFD9822B),
+        Triple(listOf("Screen Light", "Lighting"), R.drawable.ic_ui_bulb, 0xFFB8901F),
+        Triple(listOf("Sound"), R.drawable.ic_ui_mic, 0xFFC2476B),
+        Triple(listOf("Phone capabilities"), R.drawable.ic_ui_phone, 0xFF6E6E73),
+        Triple(listOf("Location"), R.drawable.ic_ui_pin, 0xFFC2483D),
+        Triple(listOf("Settings guide", "Privacy", "Credits", "Check for"), R.drawable.ic_ui_info, 0xFF6E6E73),
+        Triple(listOf("Appearance", "App UI", "Edit layout", "Smart file"), R.drawable.ic_ui_edit, 0xFF8E5BC7),
+        Triple(listOf("Grid", "Histogram", "Load"), R.drawable.ic_ui_grid, 0xFF4A6FA5),
+        Triple(listOf("Reset"), R.drawable.ic_ui_repeat, 0xFFC2483D)
+    )
+
+    private fun iconTile(a: Activity, name: String): View {
+        val match = ICONS.firstOrNull { e -> e.first.any { name.startsWith(it) } }
+        return android.widget.ImageView(a).apply {
+            setImageResource(match?.second ?: R.drawable.ic_ui_tune)
+            imageTintList = android.content.res.ColorStateList.valueOf(-1)
+            background = Ui.rounded(a, match?.third?.toInt() ?: 0xFF55555A.toInt(), 9f)
+            val p = Ui.dp(a, 6)
+            setPadding(p, p, p, p)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+    }
+
     fun show(
         a: Activity,
         title: String,
@@ -41,6 +70,7 @@ object Menu {
         val list = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), 0, dp(16), dp(24)) }
         val scroll = ScrollView(a).apply { isVerticalScrollBarEnabled = false; addView(list) }
         var query = ""
+        val iconed = title == "Settings" || title == "Tools"
 
         fun row(label: String, action: () -> Unit, render: () -> Unit): View {
             val name = label.substringBefore(": ").removeSuffix("…")
@@ -53,6 +83,7 @@ object Menu {
                 background = Ui.surface(a, 0, 0f)
                 isClickable = true
             }
+            if (iconed) line.addView(iconTile(a, name), LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(14) })
             line.addView(Ui.text(a, name, 15f, Ui.TEXT, lineSpacing = 1.15f), LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
             fun run() {
                 if (closesMenu(label)) dlg.dismiss()
@@ -64,7 +95,7 @@ object Menu {
                 "Skin-tone", "Super steady", "Shadow lift", "Smart focus", "Portrait photo mode", "Colours").any { name.startsWith(it) } &&
                 !name.startsWith("Super steady direction")
             if (!isList && (value == "On" || value == "Off")) {
-                line.addView(android.widget.Switch(a).apply { Fx.style(this);
+                line.addView(Switch(a).apply {
                     isChecked = value == "On"
                     isClickable = false // the whole row is the switch
                 })
@@ -93,7 +124,7 @@ object Menu {
                 val card = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; background = Ui.rounded(a, Ui.CARD, 18f); clipToOutline = true }
                 rows.forEachIndexed { i, r ->
                     if (i > 0) card.addView(View(a).apply { setBackgroundColor(Ui.STROKE) },
-                        LinearLayout.LayoutParams(Ui.MATCH, 1).apply { leftMargin = dp(16) })
+                        LinearLayout.LayoutParams(Ui.MATCH, 1).apply { leftMargin = dp(if (iconed) 60 else 16) })
                     card.addView(row(r.first, r.second) { render() })
                 }
                 list.addView(card)
@@ -111,7 +142,8 @@ object Menu {
         val peeking = peek
         val head = LinearLayout(a).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(24), dp(14), dp(12), dp(4)) }
         head.addView(Ui.text(a, title, 22f, Ui.TEXT, bold = true), LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
-        head.addView(Ui.text(a, "✕", 18f, Ui.MUTED).apply {
+        head.addView(Ui.text(a, "", 18f, Ui.MUTED).apply {
+            text = Ui.iconText(a, R.drawable.ic_ui_close, sizeDp = 22, colour = Ui.MUTED)
             setPadding(dp(14), dp(10), dp(14), dp(10))
             contentDescription = "Close"
             setOnClickListener { dlg.dismiss() }

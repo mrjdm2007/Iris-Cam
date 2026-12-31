@@ -45,7 +45,8 @@ object LensManagerDialog {
             words.addView(Ui.text(a, name, 15f, Ui.TEXT, bold = true))
             words.addView(Ui.text(a, note, 12f, Ui.MUTED))
             row.addView(words, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
-            row.addView(Ui.text(a, "ID $id  ✎", 13f, Ui.ACCENT, bold = true).apply {
+            row.addView(Ui.text(a, "", 13f, Ui.ACCENT, bold = true).apply {
+                text = android.text.SpannableStringBuilder("ID $id  ").append(Ui.iconText(a, R.drawable.ic_ui_edit, sizeDp = 14, colour = Ui.ACCENT))
                 setPadding(dp(12), dp(6), dp(12), dp(6))
                 background = Ui.surface(a, 0, 12f, Ui.ACCENT)
             })

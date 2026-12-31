@@ -19,21 +19,28 @@ data class AudioSettings(
 )
 
 /**
- * Mono 16-bit chain: low cut, 16-band peaking EQ, input gain, noise gate, limiter with a hard ceiling.
+ * Mono 16-bit chain: low cut, 8-band peaking EQ, input gain, noise gate, limiter with a hard ceiling.
  * No Android classes, so it can be tested on a desktop. One instance per audio stream (it keeps filter state).
  */
 class AudioDsp(private val rate: Int) {
     companion object {
+        /** Saved bands as 8 values. Settings from the older 16-band EQ are carried over, not reset. */
+        fun fit(saved: List<Float>?): FloatArray = when (saved?.size) {
+            8 -> saved.toFloatArray()
+            16 -> intArrayOf(2, 3, 5, 6, 8, 9, 11, 12).map { saved[it] }.toFloatArray()
+            else -> FloatArray(8)
+        }
+
         val FREQS = intArrayOf(63, 125, 250, 500, 1000, 2000, 4000, 8000)
 
         val PRESETS: List<Pair<String, FloatArray>> = listOf(
             "Flat" to FloatArray(8),
-            "Voice / interview" to floatArrayOf(-9f, -2f, -1f, 0f, 2f, 3f, 2f, 0f),
-            "Warm podcast" to floatArrayOf(-4f, 2f, 1f, -1f, 0f, 1f, 2f, 1f),
-            "Music" to floatArrayOf(3f, 2f, -1f, -1f, 0f, 1f, 2f, 3f),
-            "Outdoor / wind cut" to floatArrayOf(-12f, -7f, -1f, 0f, 1f, 2f, 1f, 0f),
-            "Bright" to floatArrayOf(0f, 0f, 0f, 0f, 1f, 1f, 3f, 4f),
-            "Bass boost" to floatArrayOf(6f, 4f, 1f, 0f, 0f, 0f, 0f, 0f)
+            "Voice / interview" to floatArrayOf(-8f, -3f, -1f, 0f, 2f, 3f, 2f, -1f),
+            "Warm podcast" to floatArrayOf(-3f, 2f, 2f, -1f, 0f, 2f, 1f, 0f),
+            "Music" to floatArrayOf(3f, 2f, 0f, -1f, 0f, 1f, 2f, 3f),
+            "Outdoor / wind cut" to floatArrayOf(-12f, -8f, -2f, 0f, 1f, 2f, 0f, -1f),
+            "Bright" to floatArrayOf(0f, 0f, 0f, 0f, 1f, 2f, 3f, 4f),
+            "Bass boost" to floatArrayOf(6f, 4f, 2f, 0f, 0f, 0f, 0f, 0f)
         )
     }
 
@@ -65,7 +72,7 @@ class AudioDsp(private val rate: Int) {
     private fun peaking(f: Int, gainDb: Float): Biquad {
         val a = 10.0.pow(gainDb / 40.0)
         val w = 2.0 * Math.PI * f / rate
-        val alpha = sin(w) / (2.0 * 2.1) // about two thirds of an octave wide
+        val alpha = sin(w) / (2.0 * 1.4) // about one octave wide
         val a0 = 1.0 + alpha / a
         return Biquad(((1.0 + alpha * a) / a0).toFloat(), (-2.0 * cos(w) / a0).toFloat(), ((1.0 - alpha * a) / a0).toFloat(),
             (-2.0 * cos(w) / a0).toFloat(), ((1.0 - alpha / a) / a0).toFloat())
@@ -97,7 +104,7 @@ class AudioDsp(private val rate: Int) {
         val list = ArrayList<Biquad>()
         if (s.lowCutHz > 0) list.add(highPass(s.lowCutHz))
         if (s.humHz > 0) for (h in 1..3) list.add(notch(s.humHz * h))
-        for (i in FREQS.indices) if (abs(s.bands[i]) >= 0.25f) list.add(peaking(FREQS[i], s.bands[i]))
+        for (i in FREQS.indices) if (FREQS[i] < rate * 0.45f && abs(s.bands.getOrElse(i) { 0f }) >= 0.25f) list.add(peaking(FREQS[i], s.bands[i]))
         filters = list.toTypedArray()
         gain = db(s.gainDb)
         ceiling = db(s.ceilingDb.coerceAtMost(0f))

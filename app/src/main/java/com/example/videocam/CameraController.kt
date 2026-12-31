@@ -151,6 +151,8 @@ class CameraController(
         var dng = false // save the sensor data as a DNG
         var rawOnly = false // RAW: the DNG alone, without a developed JPEG
         var fromBuffer = false // taken from the frame buffer: not yet turned upright
+        @Volatile var bufferedBase: ByteArray? = null // HDR: the 0 EV frame from the buffer
+        var needsBase = false
         val jpegs = ArrayList<ByteArray>()
         var started = false
         var detectedFaceCount: Int = 0
@@ -193,8 +195,28 @@ class CameraController(
     /** Camera facts never change, so they are read once: faster, and later lookups can't fail. */
     private fun charsOf(id: String): CameraCharacteristics = charsCache[id] ?: manager.getCameraCharacteristics(id).also { charsCache[id] = it }
 
-    var cameraIds: List<String> = findCameraIds()
+    var cameraIds: List<String> = cachedCameraIds()
         private set
+
+    /**
+     * Which lens IDs open only changes with a system or app update or an edit to the lens list, so the search (one slow
+     * system call per candidate) is remembered. Settings > Lens names and IDs searches again.
+     */
+    private fun cachedCameraIds(): List<String> {
+        LensStore.load(ctx)
+        val saved = ctx.getSharedPreferences("iris_lenses_cache", Context.MODE_PRIVATE).getString("ids", null)
+        val parts = saved?.split('|')
+        if (parts?.size == 2 && parts[0] == lensKey() && parts[1].isNotEmpty()) return parts[1].split(',')
+        return findCameraIds().also { rememberCameraIds(it) }
+    }
+
+    private fun lensKey() = "${Build.FINGERPRINT}/${ctx.packageManager.getPackageInfo(ctx.packageName, 0).lastUpdateTime}/${LensStore.allIds().joinToString(".")}"
+
+    private fun rememberCameraIds(ids: List<String>) {
+        // a list without the main lens means the search went wrong: do not keep it
+        if (LensStore.main in ids) ctx.getSharedPreferences("iris_lenses_cache", Context.MODE_PRIVATE).edit()
+            .putString("ids", "${lensKey()}|${ids.joinToString(",")}").apply()
+    }
 
     private fun findCameraIds(): List<String> = try {
         LensStore.load(ctx)
@@ -208,6 +230,7 @@ class CameraController(
     /** Call after the user adds, edits or resets lens IDs. */
     fun refreshLenses() {
         cameraIds = findCameraIds()
+        rememberCameraIds(cameraIds)
     }
 
     /** True if this phone can actually open a camera with this ID. */
@@ -2538,7 +2561,7 @@ class CameraController(
         effMode() == 1 -> ImageFormat.RAW_SENSOR
         // JPEG_R must be saved byte-for-byte to preserve its gain map. If a pixel filter
         // is selected, use ordinary JPEG so the requested look is actually rendered.
-        cfg.photoFormat == 3 && gainMapOn && ultraHdrAvailable && !cfg.fastMovingObjects &&
+        cfg.photoFormat == 3 && ultraHdrAvailable && !cfg.fastMovingObjects &&
             (cfg.sensorOutput || (cfg.filterId == 0 && cfg.logId == 0 && !cfg.backgroundColorShiftEnabled &&
                 (cfg.photoContrastByLens[cfg.cameraId] ?: cfg.photoContrast).coerceIn(0, 100) == 0 &&
                 cfg.rgbRed == 100 && cfg.rgbGreen == 100 && cfg.rgbBlue == 100)) &&
@@ -2589,8 +2612,11 @@ class CameraController(
     private var zslExpNs = 4_000_000L
     private var zslIso = 400
 
-    private fun zslWanted(): Boolean = cfg.mode == 1 && cfg.fastMovingObjects && effMode() == 0 && cfg.scene == 0 &&
-        cfg.flashMode == 0 && cfg.filterId != CineLut.RAW_MONO && cfg.cameraId !in zslFailed
+    private fun zslWanted(): Boolean = cfg.mode == 1 && cfg.scene == 0 && cfg.filterId != CineLut.RAW_MONO &&
+        cfg.cameraId !in zslFailed && ((cfg.fastMovingObjects && effMode() == 0) || hdrBuffering())
+
+    /** HDR keeps 0 EV frames ready, but only where they are exactly the size of the other bracket frames. */
+    private fun hdrBuffering() = effMode() == 2 && zslSize() == captureSize()
 
     /** True when a press can be served from the frame buffer. */
     val zslReady: Boolean get() = zsl != null && zslWanted()
@@ -2636,7 +2662,7 @@ class CameraController(
 
     /** The camera's auto exposure can't hold a fast shutter, so brightness is steered from the frames. */
     private fun meterZsl(mean: Float) {
-        if (photoManualExposure() || aeLock) return
+        if (!cfg.fastMovingObjects || photoManualExposure() || aeLock) return // HDR frames follow normal auto exposure (0 EV)
         val target = (110.0 * Math.pow(2.0, cfg.ev * evStepEv / 2.2)).coerceIn(25.0, 225.0)
         val factor = Math.pow(target / mean.coerceAtLeast(2f), 1.1).coerceIn(0.5, 2.0)
         if (abs(factor - 1.0) < 0.08) return
@@ -2757,7 +2783,7 @@ class CameraController(
         }
 
         // exposure and flash
-        val flash = (capture || flashArm) && flashAvail && cfg.flashMode != 0
+        val flash = (capture || flashArm) && flashAvail && cfg.flashMode != 0 && !cfg.fastMovingObjects
         val forceStrobe = flash && (cfg.flashMode == 1 || flashArm)
         if (photoManualExposure()) {
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
@@ -2793,6 +2819,7 @@ class CameraController(
             if (flashFull) flashStrength()?.let { (k, max) -> runCatching { b.set(k, (max * flashPercent() / 100).coerceIn(1, max)) } }
             else dimTorchKey()?.let { (k, level) -> try { b.set(k, level) } catch (_: Exception) {} }
         }
+        if (fastTorch()) applyTorch(b)
         // Keep the preview's ZSL ring buffer active when this camera supports it.
         if (zeroShutterLagEligible()) {
             b.set(CaptureRequest.CONTROL_ENABLE_ZSL, true)
@@ -2833,6 +2860,25 @@ class CameraController(
         }
     }
 
+    private var autoTorch = false
+
+    /**
+     * Fast moving objects saves frames taken before the press, so a flash pulse can't be in them: the flash setting
+     * runs the light continuously instead. Auto switches it on in a dim scene and keeps it on (otherwise its own light
+     * would switch it off again) until the flash setting changes.
+     */
+    private fun fastTorch(): Boolean {
+        if (!flashAvail || cfg.mode != 1 || !cfg.fastMovingObjects || cfg.flashMode == 0) { autoTorch = false; return false }
+        if (cfg.flashMode == 1) { autoTorch = false; return true }
+        if (liveIso > 800 || liveExpNs > 25_000_000L) autoTorch = true
+        return autoTorch
+    }
+
+    private fun applyTorch(b: CaptureRequest.Builder) {
+        b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_TORCH)
+        if (flashPercent() < 100) flashStrength()?.let { (k, max) -> runCatching { b.set(k, (max * flashPercent() / 100).coerceIn(1, max)) } }
+    }
+
     /**
      * ZSL is safe only for ordinary JPEG photos with automatic exposure and no flash.
      * Use the camera's dedicated ZSL request template as well as CONTROL_ENABLE_ZSL.
@@ -2855,7 +2901,7 @@ class CameraController(
         b.addTarget(preview)
         zsl?.let { b.addTarget(it.surface) }
         applyPhotoControls(b, false)
-        if (zsl != null && !photoManualExposure()) {
+        if (zsl != null && cfg.fastMovingObjects && !photoManualExposure()) {
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, zslExpNs)
             b.set(CaptureRequest.SENSOR_SENSITIVITY, zslIso)
@@ -2930,7 +2976,7 @@ class CameraController(
         busy = true
         ui.onBusy(true)
         handler.postDelayed({ if (!busy) ui.onBusy(false) }, if (lastCooldownMs > 0L) lastCooldownMs else 250L)
-        val useFlash = flashAvail && cfg.flashMode != 0 && cfg.photoExposureMode == 0 && cfg.scene == 0 && effMode() != 2 &&
+        val useFlash = !cfg.fastMovingObjects && flashAvail && cfg.flashMode != 0 && cfg.photoExposureMode == 0 && cfg.scene == 0 && effMode() != 2 &&
             (cfg.flashMode == 1 || liveIso >= 400 || liveExpNs > 25_000_000L) // AUTO: only when the scene is dark enough to need it
         val buffer = zsl
         if (!useFlash && buffer != null && zslReady) { // a buffered frame can never contain the flash
@@ -3251,8 +3297,6 @@ class CameraController(
         if (!manualSensor) return
         val er = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return
         val limit = 4_000_000L.coerceIn(er.lower, er.upper)
-        val flash = flashAvail && cfg.flashMode != 0 &&
-            (cfg.flashMode == 1 || liveIso >= 400 || liveExpNs > 25_000_000L)
         if (b.get(CaptureRequest.CONTROL_AE_MODE) == CameraMetadata.CONTROL_AE_MODE_OFF) {
             val exp = b.get(CaptureRequest.SENSOR_EXPOSURE_TIME) ?: limit
             if (exp > limit) {
@@ -3262,19 +3306,8 @@ class CameraController(
                 b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, limit)
                 b.set(CaptureRequest.SENSOR_FRAME_DURATION, limit)
             }
-        } else if (flash) {
-            // the camera's flash auto exposure picks its own slow shutter, so the exposure is fixed here
-            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
-            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, limit)
-            b.set(CaptureRequest.SENSOR_FRAME_DURATION, limit)
-            b.set(CaptureRequest.SENSOR_SENSITIVITY, 800.coerceIn(isoRange.lower, isoRange.upper))
         } else {
             applyFastMotionExposure(b)
-            return
-        }
-        if (flash) {
-            b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_SINGLE)
-            b.set(CaptureRequest.CONTROL_ENABLE_ZSL, false) // an older buffered frame has neither the flash nor this shutter
         }
     }
 
@@ -3288,7 +3321,7 @@ class CameraController(
         }
         try {
             val fmt = if (buffered != null) ImageFormat.JPEG else captureFormat()
-            if (buffered == null && gainMapOn && cfg.photoFormat == 3 && ultraHdrAvailable && !cfg.fastMovingObjects && fmt != ImageFormat.JPEG_R) {
+            if (buffered == null && cfg.photoFormat == 3 && ultraHdrAvailable && !cfg.fastMovingObjects && fmt != ImageFormat.JPEG_R) {
                 handler.post { ui.onMessage("Photo processing is active; using standard JPEG for this shot instead of native Ultra HDR.") }
             }
             val plan = scenePlan()
@@ -3304,6 +3337,7 @@ class CameraController(
             val reqs = ArrayList<CaptureRequest>()
             val count = bracket?.exp?.size ?: plan?.frames ?: 1
             for (i in 0 until count) {
+                if (buffered != null && bracket != null && bracket.ev[i] == 0.0) continue // already in the buffer
                 // The three-frame HDR bracket uses still-capture requests in a fixed exposure order (-1, 0, +1 EV).
                 // Ordinary JPEG photos retain the existing ZSL path.
                 val template = if (zeroShutterLagEligible() && bracket == null) {
@@ -3333,6 +3367,9 @@ class CameraController(
                     if (awbLockAvail) b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
                 }
                 if (cfg.fastMovingObjects) enforceFastShutter(b)
+                if (fastTorch()) applyTorch(b) // the exposure steps above switch the light off
+                // the buffered 0 EV frame is not turned by the camera, so the others must not be either
+                if (buffered != null && bracket != null) b.set(CaptureRequest.JPEG_ORIENTATION, 0)
                 flashShot?.let { (time, iso) ->
                     b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
                     b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, time)
@@ -3392,20 +3429,41 @@ class CameraController(
                 val rIdx = bracket.ev.indexOfFirst { it == 0.0 }
                 val base = bracket.exp[rIdx].toDouble() * bracket.iso[rIdx]
                 sh.hdrRef = rIdx
-                sh.hdrExposure = FloatArray(bracket.exp.size) { ((bracket.exp[it].toDouble() * bracket.iso[it]) / base).toFloat().coerceIn(0.02f, 50f) }
+                // the buffered frame was exposed as the preview measured, which the plan's limits may differ from
+                val ref = if (buffered != null && liveExpNs > 0L && liveIso > 0) liveExpNs.toDouble() * liveIso else base
+                sh.hdrExposure = FloatArray(bracket.exp.size) {
+                    if (it == rIdx) 1f else ((bracket.exp[it].toDouble() * bracket.iso[it]) / ref).toFloat().coerceIn(0.02f, 50f)
+                }
             }
             sh.cutout = pendingCutout?.takeIf { SystemClock.elapsedRealtime() - it.atMs < 2_500L }
             pendingCutout = null
+            sh.needsBase = buffered != null && bracket != null
             synchronized(lock) { shot = sh }
             if (plan != null && plan.expNs * reqs.size >= 1_500_000_000L) {
                 longEndAt = SystemClock.elapsedRealtime() + (plan.expNs * reqs.size) / 1_000_000L + 800L
                 handler.post(longTick)
             }
-            if (buffered != null) {
+            if (buffered != null && bracket != null) {
+                val quality = maxOf(cfg.photoQuality, 97).coerceAtMost(100)
+                zslEncoder.execute {
+                    val bytes = runCatching { buffered.jpeg(quality) }.getOrNull()
+                    synchronized(lock) {
+                        if (shot !== sh) return@synchronized
+                        if (bytes == null) {
+                            shot = null
+                            handler.post { endLong(); ui.onMessage("Couldn't save that frame") }
+                            finishBusy()
+                        } else {
+                            sh.bufferedBase = bytes
+                            maybeProcess()
+                        }
+                    }
+                }
+            } else if (buffered != null) {
                 // the picture is already here: hand it to the normal pipeline without asking the camera for another
                 val quality = cfg.photoQuality.coerceIn(50, 100)
                 sh.fromBuffer = true
-                sh.iso = if (photoManualExposure()) cfg.iso else zslIso
+                sh.iso = if (photoManualExposure()) cfg.iso else if (cfg.fastMovingObjects) zslIso else liveIso
                 zslEncoder.execute {
                     val bytes = runCatching { buffered.jpeg(quality) }.getOrNull()
                     synchronized(lock) {
@@ -3497,6 +3555,11 @@ class CameraController(
             // Wait for every capture result as well as every JPEG so the face count is final
             // before deciding whether to run portrait and bokeh processing.
             return
+        }
+        if (sh.needsBase) {
+            val base = sh.bufferedBase ?: return // still being encoded
+            sh.jpegs.add(sh.hdrRef.coerceIn(0, sh.jpegs.size), base) // bracket order: darkest first
+            sh.bufferedBase = null
         }
         sh.started = true
         shot = null
@@ -3607,7 +3670,7 @@ class CameraController(
             try {
                 val better = Enhance.apply(AiModels.ctx, out, sh.enhanceMode, sh.enhanceStrength, sh.enhanceTune, sh.iso,
                     // HDR photos that already had shadow lift are not lifted twice
-                    !(sh.hdr && AiModels.ctx.getSharedPreferences("iris_ui", 0).getInt("zerodce3", ZeroDce.DEFAULT_PCT) > 0))
+                    !(sh.hdr && AiModels.ctx.getSharedPreferences("iris_ui", 0).getInt("zerodce4", ZeroDce.DEFAULT_PCT) > 0))
                 if (better !== out) { out.recycle(); out = better }
             } catch (t: Throwable) {
                 Log.w("IrisCam", "Colour enhancement failed", t)
@@ -3733,14 +3796,15 @@ class CameraController(
             val base = if (SmartName.on(tv.context)) SmartName.build(tv.context, SmartName.mode(cfg)) else "IMG_${stamp}_L${sh.lens}"
             if (Build.VERSION.SDK_INT >= 34 && sh.format == ImageFormat.JPEG_R && !needsPixelWork(sh)) {
                 // Nothing to render into the picture: keep the camera's native Ultra HDR file untouched.
-                saved = saveBytes(sh.jpegs.first(), "$base.jpg", sh, exif = false) // native file stays untouched
+                saved = saveBytes(sh.jpegs.first(), "$base.jpg", sh)
             } else if (Build.VERSION.SDK_INT >= 34 && sh.format == ImageFormat.JPEG_R) {
                 // Looks and portrait effects are rendered into the pixels, so this shot is saved as a normal JPEG.
                 val bytes = sh.jpegs.first()
                 val bmp = ImgDecode.decode(bytes)
                     ?: throw IllegalStateException("Couldn't decode the Ultra HDR photo for face effects")
+                val map = GainMaps.rotated(bmp, sh.rotDeg)
                 val out = finishLook(rotateBy(bmp, sh.rotDeg), sh)
-                saved = saveBitmap(out, "$base.jpg", sh.quality, sh)
+                saved = saveBitmap(out, "$base.jpg", sh.quality, sh, map)
                 out.recycle()
             } else if (sh.hdr && sh.jpegs.size >= 2) {
                 saved = processHdr(sh, base)
@@ -3774,7 +3838,7 @@ class CameraController(
                 out.recycle()
             } else {
                 val bytes = sh.jpegs[0]
-                saved = if (needsPixelWork(sh)) {
+                saved = if (needsPixelWork(sh) || (Build.VERSION.SDK_INT >= 34 && wantsGainMap(sh))) {
                     val bmp = ImgDecode.decode(bytes)
                     val out = finishLook(rotateBy(bmp, sh.rotDeg), sh)
                     val u = saveBitmap(out, "$base.jpg", sh.quality, sh)
@@ -3824,15 +3888,16 @@ class CameraController(
             return saveBytes(uprightJpeg(sh.jpegs[sh.hdrRef], sh.rotDeg), "$base.jpg", sh)
         }
         val fused = fuseShot(sh)
-        fused?.gainMap?.recycle()
+        val map: Any? = if (Build.VERSION.SDK_INT >= 34 && gainMapOn) fused?.gainMap?.let { GainMaps.merged(it, sh.hdrFactor) } else null
         val bmp = fused?.bitmap ?: run {
             val b = ImgDecode.decode(sh.jpegs[sh.hdrRef])
                 ?: throw IllegalStateException("Couldn't decode the HDR base exposure")
             rotateBy(b, sh.rotDeg)
         }
         val out = finishLook(bmp, sh)
-        val uri = saveBitmap(out, "$base.jpg", sh.quality, sh)
+        val uri = saveBitmap(out, "$base.jpg", sh.quality, sh, map)
         out.recycle()
+        fused?.gainMap?.recycle()
         return uri
     }
 
@@ -3851,7 +3916,7 @@ class CameraController(
             null
         } ?: return null
         prog(sh, 60)
-        val lift = AiModels.ctx.getSharedPreferences("iris_ui", 0).getInt("zerodce3", ZeroDce.DEFAULT_PCT)
+        val lift = AiModels.ctx.getSharedPreferences("iris_ui", 0).getInt("zerodce4", ZeroDce.DEFAULT_PCT)
         if (lift > 0 && ZeroDce.available() && !ZeroDce.apply(fused.bitmap, lift / 100f))
             handler.post { ui.onMessage("Shadow lift could not run; saved plain HDR") }
         var clean = fused.bitmap
@@ -3861,7 +3926,7 @@ class CameraController(
         val nr = cfg.photoNr.coerceIn(0, 2)
         var denoise = 0f
         if (lift > 0 && nr > 0) {
-            val k = (lift / ZeroDce.DEFAULT_PCT.toFloat()) * (if (nr == 2) 1.6f else 1f)
+            val k = (lift / 30f) * (if (nr == 2) 1.6f else 1f)
             step(runCatching { PhotoGpuProcessor.chromaDenoise(clean, (0.4f * k).coerceAtMost(0.9f)) }.getOrNull())
             denoise = (if (effectiveIso(sh) >= 800) 0.20f else 0.12f) * k
         }
@@ -3878,18 +3943,24 @@ class CameraController(
         val fused = fuseShot(sh) ?: return null
         var uri: Uri? = null
         try {
+            val gm = if (gainMapOn) fused.gainMap else null
+            var withMap = false
+            if (gm != null && Build.VERSION.SDK_INT >= 34) {
+                // Android's own encoder writes the gain map
+                withMap = runCatching { GainMaps.attach(fused.bitmap, GainMaps.merged(gm, sh.hdrFactor)) }
+                    .onFailure { Log.w("IrisCam", "Gain map failed", it) }.isSuccess
+            }
             val stream = ByteArrayOutputStream()
-            if (!fused.bitmap.compress(Bitmap.CompressFormat.JPEG, maxOf(sh.quality, 97).coerceIn(97, 100), stream))
+            if (!fused.bitmap.compress(Bitmap.CompressFormat.JPEG, sh.quality.coerceIn(97, 100), stream))
                 throw IllegalStateException("Couldn't encode the fused HDR picture")
             val baseBytes = stream.toByteArray()
             fused.bitmap.recycle()
-            val gm = if (gainMapOn) fused.gainMap else null
-            val blob = if (gm != null) UltraHdr.assemble(withExif(baseBytes, sh), gm, sh.hdrFactor) else null
+            val blob = if (withMap) baseBytes else null
             fused.gainMap?.recycle()
-            uri = saveBytes(blob ?: baseBytes, "$base.jpg", sh, exif = blob == null)
+            uri = saveBytes(blob ?: baseBytes, "$base.jpg", sh)
             handler.post {
                 when {
-                    blob == null -> if (gainMapOn) ui.onMessage("Saved without gain map: " + if (gm == null) "none was produced" else "scene range too small")
+                    blob == null -> {} // saved as a normal JPEG
                     UltraHdr.recognised(blob) == false -> ui.onMessage("Saved, but this phone's decoder didn't report an HDR gain map")
                     else -> {} // saved: the progress pill just disappears
                 }
@@ -3940,17 +4011,28 @@ class CameraController(
             ?: throw IllegalStateException("Can't create file")
     }
 
+    private inline fun deleteOnFailure(uri: Uri, write: () -> Unit) {
+        try {
+            write()
+        } catch (t: Throwable) {
+            runCatching { ctx.contentResolver.delete(uri, null, null) }
+            throw t
+        }
+    }
+
     private fun finishImageUri(uri: Uri) {
         val v = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
         ctx.contentResolver.update(uri, v, null, null)
     }
 
-    private fun saveBytes(bytes: ByteArray, name: String, sh: Shot? = null, exif: Boolean = true): Uri {
+    private fun saveBytes(bytes: ByteArray, name: String, sh: Shot? = null): Uri {
         sh?.let { prog(it, 92) }
         val uri = newImageUri(name, "image/jpeg")
-        ctx.contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
-        if (exif) writeExif(uri, sh)
-        finishImageUri(uri)
+        deleteOnFailure(uri) {
+            ctx.contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
+            writeExif(uri, sh)
+            finishImageUri(uri)
+        }
         return uri
     }
 
@@ -3971,7 +4053,10 @@ class CameraController(
         return out
     }
 
-    private fun saveBitmap(bmp: Bitmap, name: String, q: Int, sh: Shot? = null): Uri {
+    /** Bursts stay fast and sensor output stays untouched. */
+    private fun wantsGainMap(sh: Shot) = gainMapOn && !sh.fast && !cfg.sensorOutput
+
+    private fun saveBitmap(bmp: Bitmap, name: String, q: Int, sh: Shot? = null, hdrMap: Any? = null): Uri {
         sh?.let { prog(it, 92) }
         var small = if (sh?.eight == true) eightMp(bmp) else bmp
         if (sh?.upscale == true) {
@@ -3989,11 +4074,28 @@ class CameraController(
             val jpeg = if (Deep.isDeep(small)) small.copy(Bitmap.Config.ARGB_8888, true) else small
             // the pixel values are P3 already: tag them so the JPEG carries the P3 profile
             if (sh?.p3 == true) jpeg.setColorSpace(ColorSpace.get(ColorSpace.Named.DISPLAY_P3))
+            var wantHdr = false
+            if (Build.VERSION.SDK_INT >= 34 && sh != null && (wantsGainMap(sh) || hdrMap != null)) {
+                wantHdr = runCatching { GainMaps.attach(jpeg, hdrMap as GainMaps.Source?) }
+                    .onFailure { Log.w("IrisCam", "Gain map failed", it) }.isSuccess
+            }
             val uri = newImageUri(name, "image/jpeg")
-            ctx.contentResolver.openOutputStream(uri)!!.use { jpeg.compress(Bitmap.CompressFormat.JPEG, q, it) }
-            if (jpeg !== small) jpeg.recycle()
-            writeExif(uri, sh)
-            finishImageUri(uri)
+            deleteOnFailure(uri) {
+                ctx.contentResolver.openOutputStream(uri)!!.use {
+                    check(jpeg.compress(Bitmap.CompressFormat.JPEG, q, it)) { "Couldn't encode the picture" }
+                }
+                if (jpeg !== small) jpeg.recycle()
+                writeExif(uri, sh)
+                finishImageUri(uri)
+            }
+            if (wantHdr) {
+                // check the finished file, after the metadata was written
+                val kept = runCatching { ctx.contentResolver.openInputStream(uri)!!.use {
+                    BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = 16 })
+                        ?.let { b -> b.hasGainmap().also { _ -> b.recycle() } }
+                } }.getOrNull()
+                if (kept == false) handler.post { ui.onMessage("Saved, but the Ultra HDR gain map was not kept") }
+            }
             return uri
         } finally {
             if (small !== bmp) small.recycle()
@@ -4024,21 +4126,6 @@ class CameraController(
      * aperture, focal length (and 35 mm equivalent), exposure bias, white balance, flash, lens, picture size and GPS.
      * Values come from the capture result when it is there, otherwise from the current settings.
      */
-    private fun withExif(jpeg: ByteArray, sh: Shot): ByteArray {
-        val f = java.io.File.createTempFile("exif", ".jpg", ctx.cacheDir)
-        return try {
-            f.writeBytes(jpeg)
-            val ex = androidx.exifinterface.media.ExifInterface(f.absolutePath)
-            fillExif(ex, sh)
-            ex.saveAttributes()
-            f.readBytes()
-        } catch (_: Throwable) {
-            jpeg
-        } finally {
-            f.delete()
-        }
-    }
-
     private fun writeExif(uri: Uri, sh: Shot?) {
         try {
             ctx.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->

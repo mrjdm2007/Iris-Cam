@@ -20,6 +20,8 @@
         <item name="colorOutline">#47474B</item>
         <item name="colorError">#F2B8B5</item>
         <item name="android:colorAccent">#F2B445</item>
+        <item name="android:seekBarStyle">@style/Widget.IrisCam.SeekBar</item>
+        <item name="android:switchStyle">@style/Widget.IrisCam.Switch</item>
         <item name="android:statusBarColor">#0B0B0C</item>
         <item name="android:navigationBarColor">#0B0B0C</item>
         <item name="android:windowLightStatusBar">false</item>
@@ -47,8 +49,6 @@
     <style name="ThemeOverlay.IrisCam.MaterialAlertDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
         <item name="colorSecondary">#C8C8CB</item>
         <item name="android:windowAnimationStyle">@style/SheetPage</item>
-        <item name="buttonBarPositiveButtonStyle">@style/Widget.IrisCam.DialogDone</item>
-        <item name="buttonBarNegativeButtonStyle">@style/Widget.IrisCam.DialogSecondary</item>
         <item name="alertDialogStyle">@style/MaterialAlertDialog.IrisCam</item>
         <item name="materialAlertDialogTitleTextStyle">@style/MaterialAlertDialog.IrisCam.Title</item>
         <item name="materialAlertDialogBodyTextStyle">@style/MaterialAlertDialog.IrisCam.Body</item>
@@ -81,11 +81,34 @@
         <item name="android:lineSpacingMultiplier">1.3</item>
     </style>
 
-    <style name="Widget.IrisCam.DialogButton" parent="Widget.Material3.Button.TextButton.Dialog">
+    <style name="Widget.IrisCam.DialogButton" parent="Widget.Material3.Button">
         <item name="android:textSize">14sp</item>
         <item name="android:textStyle">bold</item>
-        <item name="android:textColor">#F2B445</item>
-        <item name="android:minHeight">44dp</item>
+        <item name="android:textColor">#FFFFFF</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="backgroundTint">#2C2C2E</item>
+        <item name="cornerRadius">24dp</item>
+        <item name="android:paddingLeft">24dp</item>
+        <item name="android:paddingRight">24dp</item>
+    </style>
+
+    <style name="Widget.IrisCam.SeekBar" parent="@android:style/Widget.Material.SeekBar">
+        <item name="android:progressDrawable">@drawable/seek_track</item>
+        <item name="android:thumb">@drawable/seek_thumb</item>
+        <item name="android:thumbOffset">13dp</item>
+        <item name="android:splitTrack">false</item>
+        <item name="android:minHeight">18dp</item>
+        <item name="android:maxHeight">18dp</item>
+        <item name="android:background">@null</item>
+    </style>
+
+    <style name="Widget.IrisCam.Switch" parent="@android:style/Widget.Material.CompoundButton.Switch">
+        <item name="android:thumb">@drawable/switch_thumb</item>
+        <item name="android:track">@drawable/switch_track</item>
+        <item name="android:switchMinWidth">60dp</item>
+        <item name="android:switchPadding">14dp</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:background">@null</item>
     </style>
 
     <style name="Motion.Activity" parent="@android:style/Animation.Activity">
@@ -93,15 +116,5 @@
         <item name="android:activityOpenExitAnimation">@anim/hold</item>
         <item name="android:activityCloseEnterAnimation">@anim/hold</item>
         <item name="android:activityCloseExitAnimation">@anim/page_out</item>
-    </style>
-    <style name="Widget.IrisCam.DialogDone" parent="Widget.Material3.Button">
-        <item name="android:minWidth">112dp</item>
-        <item name="android:textAllCaps">false</item>
-        <item name="cornerRadius">24dp</item>
-    </style>
-    <style name="Widget.IrisCam.DialogSecondary" parent="Widget.Material3.Button.TonalButton">
-        <item name="android:minWidth">96dp</item>
-        <item name="android:textAllCaps">false</item>
-        <item name="cornerRadius">24dp</item>
     </style>
 </resources>

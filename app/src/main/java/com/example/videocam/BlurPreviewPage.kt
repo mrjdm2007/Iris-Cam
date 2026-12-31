@@ -61,10 +61,10 @@ object BlurPreviewPage {
 
         // header: back, title, which effect is being previewed
         val header = LinearLayout(a).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(8), dp(16), dp(8)) }
-        header.addView(Ui.text(a, "‹", 30f, Ui.TEXT).apply {
+        header.addView(Ui.text(a, "", 30f, Ui.TEXT).apply {
+            text = Ui.iconText(a, R.drawable.ic_ui_back, sizeDp = 28)
             gravity = Gravity.CENTER
             contentDescription = "Back"
-            background = Ui.surface(a, Ui.TILE, 24f, Ui.STROKE)
             setOnClickListener { dlg.dismiss() }
             Ui.pressFx(this)
         }, LinearLayout.LayoutParams(dp(48), dp(48)))
@@ -128,7 +128,7 @@ object BlurPreviewPage {
                 max = s.max
                 progress = s.value
                 contentDescription = s.title
-                setPadding(dp(10), dp(10), dp(10), dp(10))
+                setPadding(dp(16), dp(10), dp(16), dp(10))
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(bar: SeekBar?, v: Int, fromUser: Boolean) {
                         value.text = "$v${s.unit}"
@@ -151,7 +151,7 @@ object BlurPreviewPage {
         fun button(label: String, fill: Int, colour: Int, action: () -> Unit) = Ui.text(a, label, 14f, colour, bold = true).apply {
             gravity = Gravity.CENTER
             minimumHeight = dp(48)
-            background = Ui.surface(a, fill, 24f, Ui.STROKE)
+            background = Ui.surface(a, fill, 16f, Ui.STROKE)
             setOnClickListener { action() }
             Ui.pressFx(this)
         }

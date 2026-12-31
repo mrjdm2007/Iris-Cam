@@ -2,7 +2,6 @@ package com.example.videocam
 
 import android.animation.ValueAnimator
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
@@ -39,66 +38,52 @@ object Fx {
     }
 
     fun tint(s: SeekBar) {
-        val d = s.resources.displayMetrics.density
-        fun pill(color: Int, w: Int, h: Int) = android.graphics.drawable.GradientDrawable().apply {
-            setColor(color); cornerRadius = 50 * d; setSize((w * d).toInt(), (h * d).toInt())
-        }
-        val bar = android.graphics.drawable.LayerDrawable(arrayOf(
-            pill(0xFF3A3A3C.toInt(), 0, 6),
-            android.graphics.drawable.ClipDrawable(pill(0xFF3B7DF6.toInt(), 0, 6), android.view.Gravity.LEFT, 1)
-        ))
-        bar.setId(0, android.R.id.background); bar.setId(1, android.R.id.progress)
-        for (i in 0..1) { bar.setLayerHeight(i, (6 * d).toInt()); bar.setLayerGravity(i, android.view.Gravity.CENTER_VERTICAL) }
-        val level = s.progress
-        s.progressDrawable = bar
-        s.progress = 0; s.progress = level
-        s.thumb = pill(0xFFFFFFFF.toInt(), 22, 18)
-        s.splitTrack = false
-    }
-
-    /** Same look for framework switches. */
-    fun style(s: android.widget.Switch) {
-        val d = s.resources.displayMetrics.density
-        fun pill(color: Int, w: Int, h: Int) = android.graphics.drawable.GradientDrawable().apply {
-            setColor(color); cornerRadius = 50 * d; setSize((w * d).toInt(), (h * d).toInt())
-        }
-        s.thumbTintList = null; s.trackTintList = null
-        s.thumbDrawable = android.graphics.drawable.InsetDrawable(pill(0xFFFFFFFF.toInt(), 30, 26), (3 * d).toInt())
-        s.trackDrawable = android.graphics.drawable.StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_checked), pill(0xFF3B7DF6.toInt(), 68, 32))
-            addState(intArrayOf(), pill(0xFF3A3A3C.toInt(), 68, 32))
-        }
-        s.showText = false
-        s.switchMinWidth = (68 * d).toInt()
+        s.splitTrack = false // the look itself comes from the app theme (seekBarStyle)
     }
 
     /** An on/off switch whose knob slides. */
     class Toggle(c: Context, private var on: Boolean, private val changed: (Boolean) -> Unit) : View(c) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val colours = android.animation.ArgbEvaluator()
         private var at = if (on) 1f else 0f
+        private var slide: ValueAnimator? = null
+        private var reported = on
+        private val report = Runnable { if (on != reported) { reported = on; changed(on) } }
 
         init {
             isClickable = true
+            isFocusable = true
+            describe()
             setOnClickListener {
                 on = !on
-                ValueAnimator.ofFloat(at, if (on) 1f else 0f).apply {
-                    duration = 220
+                describe()
+                slide?.cancel()
+                slide = ValueAnimator.ofFloat(at, if (on) 1f else 0f).apply {
+                    duration = 180
                     addUpdateListener { at = it.animatedValue as Float; invalidate() }
-                }.start()
-                postDelayed({ changed(on) }, 230)
+                    start()
+                }
+                removeCallbacks(report)
+                postDelayed(report, 190)
             }
         }
 
-        override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(Ui.dp(context, 56), Ui.dp(context, 32))
+        private fun describe() {
+            if (android.os.Build.VERSION.SDK_INT >= 30) stateDescription = if (on) "On" else "Off"
+            else contentDescription = if (on) "On" else "Off" // Android 10 has no state description
+        }
+
+        override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(Ui.dp(context, 56), Ui.dp(context, 28))
 
         override fun onDraw(c: Canvas) {
+            val w = width.toFloat()
             val h = height.toFloat()
-            paint.color = android.animation.ArgbEvaluator().evaluate(at, 0xFF3A3A3C.toInt(), 0xFF3B7DF6.toInt()) as Int
-            c.drawRoundRect(0f, 0f, width.toFloat(), h, h / 2, h / 2, paint)
-            val gap = h * 0.1f
-            val knob = width * 0.58f
-            val x = gap + at * (width - knob - 2 * gap)
+            val gap = h * 0.09f
+            val knob = w * 0.56f
+            paint.color = colours.evaluate(at, 0xFF48484A.toInt(), 0xFF3B7DF6.toInt()) as Int
+            c.drawRoundRect(0f, 0f, w, h, h / 2, h / 2, paint)
             paint.color = 0xFFFFFFFF.toInt()
+            val x = gap + at * (w - knob - gap * 2)
             c.drawRoundRect(x, gap, x + knob, h - gap, h / 2, h / 2, paint)
         }
     }

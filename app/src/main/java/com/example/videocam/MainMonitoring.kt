@@ -67,7 +67,6 @@ import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.ArrayAdapter
-import android.widget.CheckBox
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
@@ -414,7 +413,7 @@ internal fun MainActivity.previewShape(): Pair<Int, Int> =
 /** A monitoring picture for the URL page: never stretched, turned to match how the phone is held. */
 internal fun MainActivity.grabMonitorFrame(m: MonitorServer) {
     if (!monitorFrameBusy.compareAndSet(false, true)) return
-    monitorExec.execute {
+    if (!monitorExec.isShutdown) monitorExec.execute {
         try {
             urlFeed.capture(if (monitorHd) 1920 else 1280, 80) { if (it != null) m.pushFrame(it) }
         } catch (_: Throwable) {

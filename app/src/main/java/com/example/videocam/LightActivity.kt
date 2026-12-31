@@ -78,10 +78,11 @@ class LightActivity : Activity() {
                 label.text = "${mode + 1}. ${LightingModes.all[mode].name}   (tap the screen to hide)"
             }
         }
-        fun slider(max: Int, value: Int, onChange: (Int) -> Unit) = SeekBar(this).apply { Fx.tint(this);
+        fun slider(max: Int, value: Int, onChange: (Int) -> Unit) = SeekBar(this).apply {
             this.max = max
             progress = value
-            setPadding((8 * dp).toInt(), (6 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt())
+            splitTrack = false
+            setPadding((16 * dp).toInt(), (6 * dp).toInt(), (16 * dp).toInt(), (10 * dp).toInt())
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar, v: Int, byUser: Boolean) { onChange(v); apply() }
                 override fun onStartTrackingTouch(s: SeekBar) {}
@@ -126,9 +127,9 @@ class LightActivity : Activity() {
         staticControls.addView(slider(95, level - 5) { level = it + 5 })
         staticControls.addView(button("Lighting conditions…") { openPicker() })
         panel.addView(staticControls)
-        modeControls.addView(button("◀") { mode = (mode + LightingModes.all.size - 1) % LightingModes.all.size; apply() })
+        modeControls.addView(button("") { mode = (mode + LightingModes.all.size - 1) % LightingModes.all.size; apply() }.apply { text = Ui.iconText(this@LightActivity, R.drawable.ic_ui_back, colour = Ui.ON_ACCENT); contentDescription = "Previous" })
         modeControls.addView(button("Lighting conditions…") { openPicker() })
-        modeControls.addView(button("▶") { mode = (mode + 1) % LightingModes.all.size; apply() })
+        modeControls.addView(button("") { mode = (mode + 1) % LightingModes.all.size; apply() }.apply { text = Ui.iconText(this@LightActivity, R.drawable.ic_ui_next, colour = Ui.ON_ACCENT); contentDescription = "Next" })
         modeControls.addView(button("Static light") { mode = -1; apply() })
         panel.addView(modeControls)
         root.addView(panel, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {

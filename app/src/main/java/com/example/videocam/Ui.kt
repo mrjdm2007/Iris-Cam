@@ -250,21 +250,51 @@ object Ui {
         }
     }
 
-    fun backButton(c: android.content.Context, dialog: android.app.Dialog): android.widget.TextView =
-        text(c, "\u2039  Back", 15f, TEXT, bold = true).apply {
+    /** [label] with a tinted vector icon in front of it (or the icon alone). Works on any TextView or Button. */
+    fun iconText(c: android.content.Context, icon: Int, label: String = "", sizeDp: Int = 18, colour: Int = TEXT): CharSequence {
+        val d = c.getDrawable(icon)!!.mutate()
+        d.setTint(colour)
+        d.setBounds(0, 0, dp(c, sizeDp), dp(c, sizeDp))
+        return android.text.SpannableStringBuilder("\u00A0").apply {
+            setSpan(android.text.style.ImageSpan(d, android.text.style.ImageSpan.ALIGN_CENTER), 0, 1, 0)
+            if (label.isNotEmpty()) append("  ").append(label)
+        }
+    }
+
+    fun backButton(c: android.content.Context, dialog: android.app.Dialog): android.view.View {
+        val pill = text(c, "", 15f, TEXT, bold = true).apply {
+            text = iconText(c, R.drawable.ic_ui_back, "Back", 20, ACCENT)
             gravity = Gravity.CENTER
-            val m = dp(c, 16)
-            // full-width pill, raised clear of the screen edge
-            background = android.graphics.drawable.InsetDrawable(surface(c, TILE, 26f, STROKE), m, dp(c, 8), m, dp(c, 28))
-            setPadding(m, dp(c, 22), m, dp(c, 42))
+            minHeight = dp(c, 48)
+            minWidth = dp(c, 160)
+            background = surface(c, CARD, 24f, STROKE)
             isClickable = true
             isFocusable = true
             setOnClickListener { dialog.dismiss() }
         }
+        // raised clear of the screen edge
+        return FrameLayout(c).apply {
+            setPadding(dp(c, 20), dp(c, 10), dp(c, 20), dp(c, 28))
+            addView(pill, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER_HORIZONTAL))
+        }
+    }
+
+    /** "Done" in a popup becomes a filled accent pill. */
+    private fun styleDone(dialog: android.app.Dialog) {
+        for (id in intArrayOf(android.R.id.button1, android.R.id.button2, android.R.id.button3)) {
+            val b = dialog.findViewById<android.widget.Button>(id) ?: continue
+            if (b.text.toString() != "Done") continue
+            b.backgroundTintList = android.content.res.ColorStateList.valueOf(ACCENT)
+            b.setTextColor(ON_ACCENT)
+            b.text = iconText(dialog.context, R.drawable.ic_ui_check, "Done", 18, ON_ACCENT)
+            b.minWidth = dp(dialog.context, 140)
+        }
+    }
 
     /** Places a shown dialog as a side sheet (landscape) or bottom sheet (portrait); a tap outside closes it. */
     fun sheet(dialog: android.app.Dialog) {
         val w = dialog.window ?: return
+        styleDone(dialog)
         w.decorView.post {
             fun list(v: android.view.View): ViewGroup? = if (v is android.widget.ScrollView) v.getChildAt(0) as? ViewGroup
                 else (v as? ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { list(g.getChildAt(it)) } }

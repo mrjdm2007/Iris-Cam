@@ -637,7 +637,7 @@
   <canvas id="ltCanvas" style="position:absolute;left:0;top:0;width:100%;height:100%"></canvas>
   <div id="ltPanel" style="position:absolute;left:0;right:0;bottom:0;padding:14px 20px 26px;background:rgba(33,31,38,.85);color:#fff;font:14px sans-serif;text-align:center">
     <div id="ltName" style="margin-bottom:10px;font-weight:700"></div>
-    <button id="ltPrev">◀</button> <button id="ltModes">Lighting conditions</button> <button id="ltNext">▶</button> <button id="ltClose">Close</button>
+    <button id="ltPrev" aria-label="Previous">&lsaquo;</button> <button id="ltModes">Lighting conditions</button> <button id="ltNext" aria-label="Next">&rsaquo;</button> <button id="ltClose">Close</button>
     <div style="opacity:.7;margin-top:8px">tap the light to hide or show controls · use your screen's full brightness</div>
   </div>
 </div>
@@ -1216,7 +1216,7 @@ var IrisLighting = (function () {
   button(menu, 'Playback', clips);
   var warn = el('b', '', 'color:#ff6b60'); top.appendChild(warn);
   setInterval(function () {
-    fetch('/state?pin=' + pin()).then(function (r) { return r.json(); }).then(function (s) { warn.textContent = s.silent ? '⚠ Mic silent' : ''; }).catch(function () {});
+    fetch('/state?pin=' + pin()).then(function (r) { return r.json(); }).then(function (s) { warn.textContent = s.silent ? 'Mic silent' : ''; }).catch(function () {});
   }, 2000);
 })();
 </script>

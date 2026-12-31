@@ -11,7 +11,7 @@ object Enhance {
     const val RICH = 3
     const val PRO = 4
     private const val MAX_PRO = 40
-    const val LIFT_PREF = "enhance_lift"
+    const val LIFT_PREF = "enhance_lift2"
     const val LIFT_DEFAULT = 18
     private const val MAX_LIFT = 0.6f // Zero-DCE opacity with the Shadow lifting slider at 100
 

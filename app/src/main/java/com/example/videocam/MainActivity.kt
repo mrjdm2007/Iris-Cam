@@ -67,7 +67,6 @@ import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.ArrayAdapter
-import android.widget.CheckBox
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
@@ -643,6 +642,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
         cfg.filterId = 0
         cfg.portraitVideo = false
         cfg.portraitPhotoModeEnabled = false
+        // Smart blur is the method both portrait modes start with
+        cfg.portraitSmart = true
+        getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("portrait_video_eye", false).putBoolean("portrait_eye", false).apply()
         cfg.superSteady = false
         cfg.fastMovingObjects = false
         if (intent?.action == "android.media.action.VIDEO_CAMERA" || intent?.action == "android.media.action.VIDEO_CAPTURE") cfg.mode = 0
@@ -850,7 +852,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && ::cam.isInitialized && !cam.processing) PhotoGpuProcessor.releaseGl()
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && ::cam.isInitialized && !cam.processing) {
+            PhotoGpuProcessor.releaseGl()
+            ZeroDce.release()
+            CutoutCache.standby = null
+        }
     }
 
     override fun onDestroy() {
@@ -875,6 +881,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (::cam.isInitialized) cam.release()
         procExec.shutdownNow()
         galleryExec.shutdownNow()
+        monitorExec.shutdown()
         super.onDestroy()
     }
 
@@ -1009,13 +1016,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private fun chipBg(active: Boolean) = materialSurface(
-        if (active) Ui.ACCENT else (Ui.CARD and 0xF2FFFFFF.toInt()),
-        18,
-        if (active) Ui.ACCENT else Ui.STROKE,
+        if (active) Ui.ACCENT else 0x99101012.toInt(),
+        20,
+        if (active) Ui.ACCENT else 0x2EFFFFFF,
         if (active) 0x33FFFFFF else 0x33F2B445
     )
 
     private fun setActive(t: TextView, on: Boolean) {
+        // refreshUi runs on every slider step: skip chips that already look right
+        if (t.isSelected == on && t.currentTextColor == (if (on) Ui.ON_ACCENT else 0xFFF3F0E8.toInt())) return
+        t.isSelected = on
         val was = t.currentTextColor == Ui.ON_ACCENT
         if (was != on && t.isAttachedToWindow && t.alpha > 0f) { // a small pop when a control switches on or off
             t.animate().scaleX(1.07f).scaleY(1.07f).setDuration(80)
@@ -1359,7 +1369,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(8)) }
         val dlgRef = arrayOfNulls<androidx.appcompat.app.AlertDialog>(1)
         val backupLook = getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("look_backup", 0)
-        box.addView(android.widget.Switch(this).apply { Fx.style(this);
+        box.addView(android.widget.Switch(this).apply {
             text = "Looks & LUT"
             setTextColor(0xFFF3F0E8.toInt())
             textSize = 15f
@@ -1412,7 +1422,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         box.addView(currentLut)
         val label = TextView(this).apply { text = "INTENSITY · " + intensity + "%"; setTextColor(0xFFF3F0E8.toInt()); textSize = 12f }
         box.addView(label)
-        box.addView(SeekBar(this).apply { Fx.tint(this);
+        box.addView(SeekBar(this).apply {
             max = 100
             progress = intensity
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -1443,7 +1453,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 textSize = 11f
             }
             box.addView(channelLabel, LinearLayout.LayoutParams(MATCH, WRAP))
-            box.addView(SeekBar(this).apply { Fx.tint(this);
+            box.addView(SeekBar(this).apply {
                 max = 200
                 progress = initial.coerceIn(0, 200)
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -1470,7 +1480,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 setTextColor(0xFFF3F0E8.toInt()); textSize = 12f; setPadding(0, dp(10), 0, 0)
             }
             box.addView(grainLabel, LinearLayout.LayoutParams(MATCH, WRAP))
-            box.addView(SeekBar(this).apply { Fx.tint(this);
+            box.addView(SeekBar(this).apply {
                 max = 100
                 progress = cfg.filmGrainPct
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -1501,7 +1511,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 setTextColor(0xFFF3F0E8.toInt()); textSize = 12f; setPadding(0, dp(10), 0, 0)
             }
             box.addView(vigLabel, LinearLayout.LayoutParams(MATCH, WRAP))
-            box.addView(SeekBar(this).apply { Fx.tint(this);
+            box.addView(SeekBar(this).apply {
                 max = 100
                 progress = cfg.vignettePct
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -1536,7 +1546,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setTextColor(Ui.BODY); textSize = 12f; setPadding(0, 0, 0, dp(10))
         }
         box.addView(note)
-        val enabled = android.widget.Switch(this).apply { Fx.style(this); text = "Default Portrait Photo Mode"; setTextColor(0xFFF3F0E8.toInt()); isChecked = cfg.portraitPhotoModeEnabled }
+        val enabled = android.widget.Switch(this).apply { text = "Portrait photo mode"; setTextColor(0xFFF3F0E8.toInt()); isChecked = cfg.portraitPhotoModeEnabled }
         box.addView(enabled)
         enabled.setOnCheckedChangeListener { _, checked -> cfg.portraitPhotoModeEnabled = checked; cfgDirty = true }
         addBlurModeControls(box, false)
@@ -1554,7 +1564,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setTextColor(Ui.BODY); textSize = 12f; setPadding(0, 0, 0, dp(10))
         }
         box.addView(note)
-        val enabled = android.widget.Switch(this).apply { Fx.style(this);
+        val enabled = android.widget.Switch(this).apply {
             text = "Default Bokeh Enhancement"
             setTextColor(0xFFF3F0E8.toInt())
             isChecked = cfg.bokehEnhancementEnabled
@@ -1566,7 +1576,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 setTextColor(0xFFF3F0E8.toInt()); textSize = 12f; setPadding(0, dp(10), 0, 0)
             }
             box.addView(label)
-            val seek = SeekBar(this).apply { Fx.tint(this); max = 100; progress = initial }
+            val seek = SeekBar(this).apply { max = 100; progress = initial }
             seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
                     label.text = "$title · $value%"
@@ -1619,7 +1629,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         box.addView(note)
 
-        val enabled = android.widget.Switch(this).apply { Fx.style(this);
+        val enabled = android.widget.Switch(this).apply {
             text = "Enable Background Colour Shift"
             setTextColor(0xFFF3F0E8.toInt())
             isChecked = cfg.backgroundColorShiftEnabled
@@ -1634,7 +1644,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
 
         val hueLabel = addLabel("BACKGROUND HUE · ${cfg.backgroundHueShift}°")
-        val hueSeek = SeekBar(this).apply { Fx.tint(this);
+        val hueSeek = SeekBar(this).apply {
             max = 360
             progress = (cfg.backgroundHueShift + 180).coerceIn(0, 360)
         }
@@ -1642,7 +1652,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         box.addView(hueSeek, LinearLayout.LayoutParams(MATCH, WRAP))
 
         val satLabel = addLabel("BACKGROUND SATURATION · ${cfg.backgroundSaturation}%")
-        val satSeek = SeekBar(this).apply { Fx.tint(this);
+        val satSeek = SeekBar(this).apply {
             max = 200
             progress = cfg.backgroundSaturation.coerceIn(0, 200)
         }
@@ -1650,7 +1660,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         box.addView(satSeek, LinearLayout.LayoutParams(MATCH, WRAP))
 
         val tempLabel = addLabel("BACKGROUND TEMPERATURE · ${cfg.backgroundTemperature}")
-        val tempSeek = SeekBar(this).apply { Fx.tint(this);
+        val tempSeek = SeekBar(this).apply {
             max = 200
             progress = (cfg.backgroundTemperature + 100).coerceIn(0, 200)
         }
@@ -1873,7 +1883,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun dropHdrForFast() {
         if (!cfg.fastMovingObjects || cfg.photoFormat < 2) return
         cfg.photoFormat = 0
-        getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce3", 0).apply()
+        getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce4", 0).apply()
         streamChanged()
     }
 
@@ -1888,7 +1898,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (cfg.photoFormat == 2) {
             val back = prefs.getInt("format_backup", 0)
             cfg.photoFormat = if (back == 2) 0 else back
-            prefs.edit().putInt("zerodce3", 0).apply() // shadow lift is off unless HDR is on
+            prefs.edit().putInt("zerodce4", 0).apply() // shadow lift is off unless HDR is on
             toast("HDR off")
         } else {
             if (!cam.manualSensor) {
@@ -1900,7 +1910,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             cfg.photoFormat = 2
             cfg.scene = 0
             if (cfg.flashMode != 0) { cfg.flashMode = 0; toast("Flash turned off while HDR is on") }
-            prefs.edit().putInt("zerodce3", ZeroDce.DEFAULT_PCT).apply() // shadow lift comes on by itself with HDR
+            prefs.edit().putInt("zerodce4", prefs.getInt("zerodce_pick", ZeroDce.DEFAULT_PCT)).apply() // shadow lift comes on by itself with HDR
             ZeroDce.warmUp()
             toast("HDR on · ${cfg.hdrFrames} frames")
         }
@@ -2529,10 +2539,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         root.addView(focusMark, lp(dp(64), dp(64), Gravity.TOP or Gravity.START))
 
         // ----- edit layout panel -----
-        val done = chip("Done") { setEditing(false) }.apply {
-            background = Ui.surface(context, Ui.ACCENT, 24f)
-            setTextColor(Ui.ON_ACCENT)
-        }
+        val done = chip("Done") { setEditing(false) }
         val mirror = chip("Mirror left/right") { mirrorLayout() }
         val reset = chip("Reset") { resetLayout() }
         val editActions = LinearLayout(this).apply {
@@ -2548,7 +2555,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), 0, dp(8), 0)
         }
-        panelSizeSlider = SeekBar(this).apply { Fx.tint(this);
+        panelSizeSlider = SeekBar(this).apply {
             max = 75
             progress = 25 // 25..100 maps to 0.5x..2.0x; 50% is the original size.
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -2624,7 +2631,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         prefs.edit().putBoolean("guide_prompt_seen", true).apply()
         MaterialAlertDialogBuilder(this)
             .setTitle("Read the settings guide")
-            .setMessage("Iris Cam has a lot of controls, and the guide explains each one in plain words. You can search it, and it is always available under TOOLS › Settings guide.")
+            .setMessage("Iris Cam has a lot of controls, and the guide explains each one in plain words. You can search it, and it is always available under Settings › Settings guide.")
             .setPositiveButton("Read the guide") { _, _ -> SettingsGuide.show(this) }
             .setNegativeButton("Later", null)
             .show().also { Ui.sheet(it) }
@@ -3486,7 +3493,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val total = Perf.total()
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(4)) }
         val label = TextView(this).apply { setTextColor(0xFFF3F0E8.toInt()); textSize = 14f }
-        val bar = SeekBar(this).apply { Fx.tint(this); max = total; progress = Perf.cores.coerceIn(0, total) }
+        val bar = SeekBar(this).apply { max = total; progress = Perf.cores.coerceIn(0, total) }
         fun refresh() {
             label.text = if (bar.progress == 0) "AUTO · all $total cores when needed" else "${bar.progress} of $total cores"
         }
@@ -3546,10 +3553,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val amber = ColorStateList.valueOf(Ui.ACCENT)
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(8)) }
         uiItems.forEach { (key, label) ->
-            box.addView(android.widget.Switch(this).apply { Fx.style(this);
+            box.addView(android.widget.Switch(this).apply {
                 text = label
                 textSize = 16f
                 setTextColor(Color.WHITE)
+                buttonTintList = amber // a clearly visible tick on the dark dialog
                 isChecked = key !in hidden
                 setPadding(dp(8), dp(10), dp(8), dp(10))
                 setOnCheckedChangeListener { _, on ->
@@ -3644,12 +3652,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
         fun eyeSelected() = if (video) PhotoEyeBlur.videoEye else portraitEye()
         group.check(if (eyeSelected()) eye.id else if (cfg.portraitSmart) smart.id else manual.id)
         val label = TextView(this).apply { setTextColor(light); textSize = 12f; setPadding(0, dp(8), 0, 0) }
-        val bar = SeekBar(this).apply { Fx.tint(this);
+        val bar = SeekBar(this).apply {
             max = 100 // photo: 0-100%, 100% = the strongest blur (stored internally as 0-200)
             progress = if (video) cfg.portraitVideoBlur.coerceIn(0, 100) else (cfg.portraitBlurPercent / 2).coerceIn(0, 100)
         }
         val eyeLabel = TextView(this).apply { setTextColor(light); textSize = 12f; setPadding(0, dp(12), 0, 0) }
-        val eyeBar = SeekBar(this).apply { Fx.tint(this);
+        val eyeBar = SeekBar(this).apply {
             max = 200
             progress = getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("eye_blur_pct", 100)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -3880,7 +3888,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setTextColor(0xFFF3F0E8.toInt())
             textSize = 12f
         }
-        val seek = SeekBar(this).apply { Fx.tint(this);
+        val seek = SeekBar(this).apply {
             max = 200
             progress = value
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -3944,12 +3952,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
             textSize = 12f
             setPadding(0, 0, 0, dp(8))
         }
-        val noStab = android.widget.Switch(this).apply { Fx.style(this);
+        val noStab = android.widget.Switch(this).apply {
             text = "Disable stabilization"
             setTextColor(light)
             isChecked = cfg.sensorDisableStab
         }
-        val noNr = android.widget.Switch(this).apply { Fx.style(this);
+        val noNr = android.widget.Switch(this).apply {
             text = "Disable noise reduction"
             setTextColor(light)
             isChecked = cfg.sensorDisableNr
@@ -3993,7 +4001,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             textSize = 12f
             setPadding(0, 0, 0, dp(8))
         }
-        val check = android.widget.Switch(this).apply { Fx.style(this);
+        val check = android.widget.Switch(this).apply {
             text = "Portrait video"
             setTextColor(light)
             isChecked = cfg.portraitVideo
@@ -4002,7 +4010,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         box.addView(check)
         addBlurModeControls(box, true) { check.isChecked = true } // the effect needs Portrait video on
         val fpsLabel = TextView(this).apply { setTextColor(light); textSize = 12f; text = "SEGMENTATION · ${cfg.segFps} fps"; setPadding(0, dp(8), 0, 0) }
-        val fpsBar = SeekBar(this).apply { Fx.tint(this); max = 25; progress = cfg.segFps - 5 }
+        val fpsBar = SeekBar(this).apply { max = 25; progress = cfg.segFps - 5 }
         fpsBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, value: Int, fromUser: Boolean) {
                 cfg.segFps = value + 5
@@ -4073,7 +4081,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setTextColor(0xFFF3F0E8.toInt())
             textSize = 12f
         }
-        val seek = SeekBar(this).apply { Fx.tint(this);
+        val seek = SeekBar(this).apply {
             max = 2
             progress = start
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -4358,7 +4366,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 setTextColor(0xFFF3F0E8.toInt())
                 textSize = 12f
             }
-            val seek = SeekBar(this).apply { Fx.tint(this);
+            val seek = SeekBar(this).apply {
                 max = 200
                 progress = initial.coerceIn(0, 200)
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -4418,7 +4426,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setTextColor(0xFFF3F0E8.toInt())
             textSize = 12f
         }
-        val seek = SeekBar(this).apply { Fx.tint(this);
+        val seek = SeekBar(this).apply {
             max = 100
             progress = currentContrast
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -4476,7 +4484,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             setTextColor(0xFFF3F0E8.toInt())
             textSize = 12f
         }
-        val seek = SeekBar(this).apply { Fx.tint(this);
+        val seek = SeekBar(this).apply {
             max = 100
             progress = currentContrast
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -4638,9 +4646,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     /** Items that live on the Settings page instead of in the IMAGE / TOOLS menus. */
     private val SETTINGS_KEYS = listOf(
-        "JPEG quality", "Edge enhancement", "Contrast by lens", "Anti-flicker",
-        "Chromatic aberration", "Portrait photo model", "App UI", "Skin-tone protection", "Location tag", "Histogram",
-        "Haptic feedback", "Load readout", "Check for updates", "Auto LUT strength", "Photo preview", "Video preview", "2x method", "ZSL", "Autofocus", "1.4x button"
+        "JPEG quality", "Photo preview", "Video preview", "Autofocus:", "Autofocus eye", "Anti-flicker", "ZSL", "2x method",
+        "Portrait photo model", "Edge enhancement", "Contrast by lens", "Skin-tone protection", "Chromatic aberration", "Auto LUT strength",
+        "App UI", "1.4x button", "Histogram", "Load readout", "Haptic feedback", "Screen Light", "Lighting conditions",
+        "Performance", "Phone capabilities", "Location tag", "Settings guide", "Check for updates"
     )
 
     private fun inSettings(label: String) = SETTINGS_KEYS.any { label.startsWith(it) }
@@ -4662,7 +4671,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             if (video) {
                 ui.remove("ss_fps").remove("ss_pv").remove("ss_stab").remove("dolly_box")
                 getSharedPreferences("iris_audio", MODE_PRIVATE).edit().clear().commit()
-            } else ui.remove("zerodce3")
+            } else ui.remove("zerodce4").remove("zerodce_pick").remove(Enhance.LIFT_PREF)
             ui.commit()
             // written at once: the process ends right after
             getSharedPreferences("videocam", MODE_PRIVATE).edit().putString("last", cfg.toJson()).commit()
@@ -4689,21 +4698,25 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun showSettings() {
         Menu.show(this, "Settings", listOf(
-            Menu.Section("Lenses", listOf("Lens names and IDs")),
-            Menu.Section("Capture", listOf("Flash brightness", "Double exposure opacity", "Double exposure blend", "JPEG quality", "Highlight-weighted", "ZSL", "Autofocus", "2x method", "Anti-flicker")),
-            Menu.Section("Image processing", listOf("Ultra HDR gain map", "Edge enhancement", "Contrast by lens", "Chromatic", "Skin-tone", "Portrait photo model", "Auto LUT")),
-            Menu.Section("Screen and controls", listOf("Appearance", "App UI", "Photo preview", "Video preview", "1.4x button", "Histogram", "Load readout", "Haptic")),
-            Menu.Section("Privacy", listOf("Location tag")),
-            Menu.Section("About", listOf("Check for updates", "Privacy policy", "Credits")),
-            Menu.Section("Reset", listOf("Reset video", "Reset photo", "Reset everything"))
+            Menu.Section("Photo and video quality", listOf("JPEG quality", "Ultra HDR gain map", "Photo preview", "Video preview")),
+            Menu.Section("Focus and exposure", listOf("Autofocus:", "Autofocus eye", "Highlight-weighted", "Anti-flicker", "ZSL")),
+            Menu.Section("Lenses and zoom", listOf("Lens names and IDs", "2x method")),
+            Menu.Section("Image processing", listOf("Portrait photo model", "Edge enhancement", "Contrast by lens", "Skin-tone", "Chromatic", "Auto LUT")),
+            Menu.Section("Flash and double exposure", listOf("Flash brightness", "Double exposure opacity", "Double exposure blend")),
+            Menu.Section("Screen and controls", listOf("Appearance", "App UI", "1.4x button", "Histogram", "Load readout", "Haptic")),
+            Menu.Section("Lighting tools", listOf("Screen Light", "Lighting conditions")),
+            Menu.Section("Device", listOf("Performance", "Phone capabilities")),
+            Menu.Section("Privacy", listOf("Location tag", "Privacy policy")),
+            Menu.Section("Help and about", listOf("Settings guide", "Check for updates", "Credits")),
+            Menu.Section("Reset", listOf("Reset photo", "Reset video", "Reset everything"))
         ), fullScreen = true, searchable = true, closesMenu = { it.startsWith("App UI") || it.startsWith("Appearance") }) {
             settingsItems() + listOf<Pair<String, () -> Unit>>(
                 "Lens names and IDs…" to { if (idle()) LensManagerDialog.show(this) { old, new -> onLensesChanged(old, new) } },
                 "Ultra HDR gain map: ${if (cam.gainMapOn) "On" else "Off"}" to {
-                    if (idle()) {
+                    if (Build.VERSION.SDK_INT < 34) toast("Ultra HDR needs Android 14 or later")
+                    else if (idle()) {
                         val on = !cam.gainMapOn
                         getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("hdr_gain_map", on).apply()
-                        if (on && cfg.photoFormat != 3 && cam.ultraHdrAvailable) toggleUltraHdr() else photoFormatChanged() // rebuilds the capture stream
                         refreshUi()
                         toast(if (on) "Ultra HDR gain map on" else "Ultra HDR gain map off")
                     }
@@ -4764,7 +4777,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             root.addView(b, FrameLayout.LayoutParams(-2, -2, Gravity.START or Gravity.CENTER_VERTICAL).apply { marginStart = Ui.dp(this@MainActivity, 10) })
             chatBubble = b
         }
-        b.text = if (chatUnread > 0) "💬 $chatUnread" else "💬"
+        b.text = Ui.iconText(this, R.drawable.ic_ui_chat, if (chatUnread > 0) "$chatUnread" else "", 18, Ui.ON_ACCENT)
+        b.contentDescription = "Crew chat"
         b.visibility = if (wanted) View.VISIBLE else View.GONE
         b.bringToFront()
     }
@@ -4789,7 +4803,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             Menu.Section("Open", listOf("Settings", "Sound studio", "Edit layout")),
             Menu.Section("Capture", listOf("Smart file naming", "Super steady:", "Super steady direction", "HDR frames", "Shadow lift", "Dolly zoom", "Gentle exposure")),
             Menu.Section("Colour", listOf("Auto white balance", "Calibrate White Balance", "Highlight roll-off", "Purkinje")),
-            Menu.Section("Device", listOf("Performance", "Monitoring", "Phone capabilities", "Settings guide"))
+            Menu.Section("Device", listOf("Monitoring"))
         ), fullScreen = false, searchable = false,
             closesMenu = { l -> listOf("Edit layout", "Dolly zoom box").any { l == it || l.startsWith("$it:") } }) { toolsItems() }
     }
@@ -4815,16 +4829,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     ) + forMode(toolsItemsAll()).filter { (cfg.mode == 1 || !it.first.startsWith("Shadow lift")) && !inSettings(it.first) }
 
     private fun toolsItemsAll() = toolsItemsRaw().filterNot { it.first.startsWith("Super steady") || (cfg.mode == 1 && it.first.startsWith("Gentle exposure")) } +
-        shotGuides.menu { title, labels, pick -> choose(title, labels, pick) } +
-        listOf<Pair<String, () -> Unit>>("Screen Light" to {
-            if (cam.recording || cam.busy) toast("Finish recording or saving first")
-            else startActivity(Intent(this, LightActivity::class.java))
-        }, "Lighting conditions…" to {
-            if (cam.recording || cam.busy) toast("Finish recording or saving first")
-            else LightingPicker.show(this, -1) { mode ->
-                startActivity(Intent(this, LightActivity::class.java).putExtra(LightActivity.EXTRA_MODE, mode))
-            }
-        })
+        shotGuides.menu { title, labels, pick -> choose(title, labels, pick) }
 
     private fun toolsItemsRaw(): List<Pair<String, () -> Unit>> = listOf(
         "Super steady: ${if (!cfg.superSteady) "Off" else if (cfg.superSteadyHeavy) "Heavy" else "Subtle"}" to { pickSuperSteady() },
@@ -4842,13 +4847,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 store.save("last", cfg)
             }
         },
-        "Shadow lift (Zero-DCE): ${getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("zerodce3", ZeroDce.DEFAULT_PCT).let { v -> if (cfg.photoFormat == 2) v else 0 }.let { if (it == 0) "Off" else "$it%" }}" to {
+        "Shadow lift (Zero-DCE): ${getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("zerodce4", ZeroDce.DEFAULT_PCT).let { v -> if (cfg.photoFormat == 2) v else 0 }.let { if (it == 0) "Off" else "$it%" }}" to {
             val levels = listOf(0, 15, 20, 25, 30, 35, 45)
             if (!ZeroDce.available()) toast("Add models/zerodce_512_fp16.tflite to use shadow lift")
             else choose("Shadow lift after HDR: how much of the AI-suggested brightening of dark areas is applied", levels.map {
                 when (it) { 0 -> "Off"; 15 -> "15% · very subtle"; 25 -> "25% · natural"; ZeroDce.DEFAULT_PCT -> "$it% · recommended"; 35 -> "35% · strong"; 45 -> "45% · very strong (can look flat)"; else -> "$it%" }
             }) {
-                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce3", levels[it]).apply()
+                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce4", levels[it]).putInt("zerodce_pick", levels[it]).apply()
             }
         },
         "HDR frames: ${cfg.hdrFrames}" to {
@@ -4904,6 +4909,15 @@ class MainActivity : Activity(), CameraController.Callbacks {
         },
         (if (monitor != null || btStream != null) "Monitoring: Active" else "Monitoring") to { showMonitoringMenu() },
         "Settings guide" to { SettingsGuide.show(this) },
+        "Screen Light" to {
+            if (cam.recording || cam.busy) toast("Finish recording or saving first")
+            else startActivity(Intent(this, LightActivity::class.java))
+        }, "Lighting conditions…" to {
+            if (cam.recording || cam.busy) toast("Finish recording or saving first")
+            else LightingPicker.show(this, -1) { mode ->
+                startActivity(Intent(this, LightActivity::class.java).putExtra(LightActivity.EXTRA_MODE, mode))
+            }
+        },
         "Auto white balance: ${if (WbStore.auto(this)) "On" else "Off"}" to {
             val on = !WbStore.auto(this)
             WbStore.setAuto(this, on)
@@ -5389,7 +5403,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         cfg.flashMode = (cfg.flashMode + 1) % 3
         if (cfg.flashMode != 0 && cfg.photoFormat >= 2) {
             cfg.photoFormat = 0
-            getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce3", 0).apply()
+            getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce4", 0).apply()
             toast("HDR turned off while flash is on")
         }
         applyLive()
@@ -5475,7 +5489,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private fun dropHdr() {
         if (cfg.photoFormat != 2) return
         cfg.photoFormat = 0
-        getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce3", 0).apply()
+        getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce4", 0).apply()
     }
 
     /** The drawer's JPEG <-> RAW switch: RAW saves the DNG alone. */
@@ -5505,10 +5519,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
             addView(Ui.text(this@MainActivity, title, 13f, Ui.TEXT), LinearLayout.LayoutParams(0, WRAP, 1f))
             addView(number)
         }
-        val bar = SeekBar(this).apply { Fx.tint(this);
+        val bar = SeekBar(this).apply {
             max = hi - lo
             progress = value - lo
-            val tint = android.content.res.ColorStateList.valueOf(Ui.ACCENT)
+            splitTrack = false
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(b: SeekBar?, v: Int, fromUser: Boolean) {
                     number.text = show(v + lo)
@@ -5657,7 +5671,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 text = title + ": " + fmt(start)
                 setTextColor(Color.WHITE)
             }
-            val sb = SeekBar(this).apply { Fx.tint(this);
+            val sb = SeekBar(this).apply {
                 this.max = max
                 progress = start
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -5784,7 +5798,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             else -> null
         }
         audioAlert.visibility = if (why == null) View.GONE else View.VISIBLE
-        audioAlert.text = "⚠ $why"
+        audioAlert.text = Ui.iconText(this, R.drawable.ic_ui_warning, why, 16, audioAlert.currentTextColor)
     }
 
     private fun pickAudio() {
