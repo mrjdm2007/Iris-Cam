@@ -85,20 +85,24 @@ object Menu {
             }
             if (iconed) line.addView(iconTile(a, name), LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(14) })
             line.addView(Ui.text(a, name, 15f, Ui.TEXT, lineSpacing = 1.15f), LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+            var toggle: Switch? = null
             fun run() {
+                toggle?.let { it.isChecked = !it.isChecked; Haptics.tick(line) }
                 if (closesMenu(label)) dlg.dismiss()
                 action()
-                if (dlg.isShowing) list.post { render() }
+                // a switch gets time to finish sliding; the rebuild then shows what really happened
+                if (dlg.isShowing) list.postDelayed({ if (dlg.isShowing) render() }, if (toggle != null) 260L else 0L)
             }
             // these open a list of choices, so "Off" is shown as a value rather than a switch
             val isList = listOf("Shutter angle", "Zebra", "Focus peaking", "Noise reduction", "Highlight roll-off", "Purkinje",
                 "Skin-tone", "Super steady", "Shadow lift", "Smart focus", "Portrait photo mode", "Colours").any { name.startsWith(it) } &&
                 !name.startsWith("Super steady direction")
             if (!isList && (value == "On" || value == "Off")) {
-                line.addView(Switch(a).apply {
+                toggle = Switch(a).apply {
                     isChecked = value == "On"
                     isClickable = false // the whole row is the switch
-                })
+                }
+                line.addView(toggle)
             } else {
                 line.addView(Ui.text(a, if (value.isEmpty()) "›" else value, if (value.isEmpty()) 20f else 13f, Ui.MUTED).apply {
                     gravity = Gravity.END

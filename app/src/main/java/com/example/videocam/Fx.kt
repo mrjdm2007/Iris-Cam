@@ -60,7 +60,7 @@ object Fx {
             setOnClickListener {
                 on = !on
                 describe()
-                performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                Haptics.tick(this@Toggle)
                 slide?.cancel()
                 slide = ValueAnimator.ofFloat(at, if (on) 1f else 0f).apply {
                     duration = 240

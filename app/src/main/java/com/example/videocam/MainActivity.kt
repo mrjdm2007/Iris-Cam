@@ -609,6 +609,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         ToneFx.roll = { cfg.highlightRollOff }
         ToneFx.skin = { cfg.skinLock }
         ToneFx.purk = { cfg.purkinje }
+        Haptics.enabled = { cfg.haptics }
         ToneFx.hlc = 0f // video highlight reduction removed
         FilmFx.vignette = { if (FilmFx.isFilm(cfg.filterId)) cfg.vignettePct.coerceIn(0, 100) / 100f else 0f }
         FilmFx.intensity = { (if (cfg.mode == 1) cfg.photoFilterIntensity else cfg.filterIntensity).coerceIn(0, 100) / 100f }

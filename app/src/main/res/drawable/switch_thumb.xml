@@ -1,20 +1,2 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- the knob swells under the finger and settles back when let go -->
-<animated-selector xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:id="@+id/pressed_switch_thumb" android:state_pressed="true"><layer-list><item android:left="0dp" android:right="0dp" android:top="2dp" android:bottom="2dp"><shape android:shape="rectangle"><corners android:radius="100dp"/><solid android:color="@color/ui_knob"/><size android:width="30dp" android:height="22dp"/></shape></item></layer-list></item>
-    <item android:id="@+id/rest_switch_thumb"><layer-list><item android:left="2dp" android:right="2dp" android:top="2dp" android:bottom="2dp"><shape android:shape="rectangle"><corners android:radius="100dp"/><solid android:color="@color/ui_knob"/><size android:width="26dp" android:height="22dp"/></shape></item></layer-list></item>
-    <transition android:fromId="@id/rest_switch_thumb" android:toId="@id/pressed_switch_thumb">
-        <animation-list android:oneshot="true">
-            <item android:duration="16"><layer-list><item android:left="2dp" android:right="2dp" android:top="2dp" android:bottom="2dp"><shape android:shape="rectangle"><corners android:radius="100dp"/><solid android:color="@color/ui_knob"/><size android:width="26dp" android:height="22dp"/></shape></item></layer-list></item>
-            <item android:duration="40"><layer-list><item android:left="1dp" android:right="1dp" android:top="2dp" android:bottom="2dp"><shape android:shape="rectangle"><corners android:radius="100dp"/><solid android:color="@color/ui_knob"/><size android:width="28dp" android:height="22dp"/></shape></item></layer-list></item>
-            <item android:duration="40"><layer-list><item android:left="0dp" android:right="0dp" android:top="2dp" android:bottom="2dp"><shape android:shape="rectangle"><corners android:radius="100dp"/><solid android:color="@color/ui_knob"/><size android:width="30dp" android:height="22dp"/></shape></item></layer-list></item>
-        </animation-list>
-    </transition>
-    <transition android:fromId="@id/pressed_switch_thumb" android:toId="@id/rest_switch_thumb">
-        <animation-list android:oneshot="true">
-            <item android:duration="16"><layer-list><item android:left="0dp" android:right="0dp" android:top="2dp" android:bottom="2dp"><shape android:shape="rectangle"><corners android:radius="100dp"/><solid android:color="@color/ui_knob"/><size android:width="30dp" android:height="22dp"/></shape></item></layer-list></item>
-            <item android:duration="60"><layer-list><item android:left="1dp" android:right="1dp" android:top="2dp" android:bottom="2dp"><shape android:shape="rectangle"><corners android:radius="100dp"/><solid android:color="@color/ui_knob"/><size android:width="28dp" android:height="22dp"/></shape></item></layer-list></item>
-            <item android:duration="60"><layer-list><item android:left="2dp" android:right="2dp" android:top="2dp" android:bottom="2dp"><shape android:shape="rectangle"><corners android:radius="100dp"/><solid android:color="@color/ui_knob"/><size android:width="26dp" android:height="22dp"/></shape></item></layer-list></item>
-        </animation-list>
-    </transition>
-</animated-selector>
+<com.example.videocam.SwitchKnob />

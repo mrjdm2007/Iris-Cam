@@ -10,3 +10,5 @@
 -dontwarn com.google.ai.edge.litert.**
 -keep class com.example.videocam.MonitorServer$Host { *; }
 -dontobfuscate
+-keep class com.example.videocam.SeekKnob { <init>(); }
+-keep class com.example.videocam.SwitchKnob { <init>(); }

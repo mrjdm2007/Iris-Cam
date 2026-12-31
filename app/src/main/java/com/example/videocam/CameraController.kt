@@ -151,8 +151,6 @@ class CameraController(
         var dng = false // save the sensor data as a DNG
         var rawOnly = false // RAW: the DNG alone, without a developed JPEG
         var fromBuffer = false // taken from the frame buffer: not yet turned upright
-        @Volatile var bufferedBase: ByteArray? = null // HDR: the 0 EV frame from the buffer
-        var needsBase = false
         val jpegs = ArrayList<ByteArray>()
         var started = false
         var detectedFaceCount: Int = 0
@@ -2612,11 +2610,8 @@ class CameraController(
     private var zslExpNs = 4_000_000L
     private var zslIso = 400
 
-    private fun zslWanted(): Boolean = cfg.mode == 1 && cfg.scene == 0 && cfg.filterId != CineLut.RAW_MONO &&
-        cfg.cameraId !in zslFailed && ((cfg.fastMovingObjects && effMode() == 0) || hdrBuffering())
-
-    /** HDR keeps 0 EV frames ready, but only where they are exactly the size of the other bracket frames. */
-    private fun hdrBuffering() = effMode() == 2 && zslSize() == captureSize()
+    private fun zslWanted(): Boolean = cfg.mode == 1 && cfg.fastMovingObjects && effMode() == 0 && cfg.scene == 0 &&
+        cfg.filterId != CineLut.RAW_MONO && cfg.cameraId !in zslFailed
 
     /** True when a press can be served from the frame buffer. */
     val zslReady: Boolean get() = zsl != null && zslWanted()
@@ -2662,7 +2657,7 @@ class CameraController(
 
     /** The camera's auto exposure can't hold a fast shutter, so brightness is steered from the frames. */
     private fun meterZsl(mean: Float) {
-        if (!cfg.fastMovingObjects || photoManualExposure() || aeLock) return // HDR frames follow normal auto exposure (0 EV)
+        if (photoManualExposure() || aeLock) return
         val target = (110.0 * Math.pow(2.0, cfg.ev * evStepEv / 2.2)).coerceIn(25.0, 225.0)
         val factor = Math.pow(target / mean.coerceAtLeast(2f), 1.1).coerceIn(0.5, 2.0)
         if (abs(factor - 1.0) < 0.08) return
@@ -2901,7 +2896,7 @@ class CameraController(
         b.addTarget(preview)
         zsl?.let { b.addTarget(it.surface) }
         applyPhotoControls(b, false)
-        if (zsl != null && cfg.fastMovingObjects && !photoManualExposure()) {
+        if (zsl != null && !photoManualExposure()) {
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, zslExpNs)
             b.set(CaptureRequest.SENSOR_SENSITIVITY, zslIso)
@@ -3337,7 +3332,6 @@ class CameraController(
             val reqs = ArrayList<CaptureRequest>()
             val count = bracket?.exp?.size ?: plan?.frames ?: 1
             for (i in 0 until count) {
-                if (buffered != null && bracket != null && bracket.ev[i] == 0.0) continue // already in the buffer
                 // The three-frame HDR bracket uses still-capture requests in a fixed exposure order (-1, 0, +1 EV).
                 // Ordinary JPEG photos retain the existing ZSL path.
                 val template = if (zeroShutterLagEligible() && bracket == null) {
@@ -3368,8 +3362,6 @@ class CameraController(
                 }
                 if (cfg.fastMovingObjects) enforceFastShutter(b)
                 if (fastTorch()) applyTorch(b) // the exposure steps above switch the light off
-                // the buffered 0 EV frame is not turned by the camera, so the others must not be either
-                if (buffered != null && bracket != null) b.set(CaptureRequest.JPEG_ORIENTATION, 0)
                 flashShot?.let { (time, iso) ->
                     b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
                     b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, time)
@@ -3429,41 +3421,20 @@ class CameraController(
                 val rIdx = bracket.ev.indexOfFirst { it == 0.0 }
                 val base = bracket.exp[rIdx].toDouble() * bracket.iso[rIdx]
                 sh.hdrRef = rIdx
-                // the buffered frame was exposed as the preview measured, which the plan's limits may differ from
-                val ref = if (buffered != null && liveExpNs > 0L && liveIso > 0) liveExpNs.toDouble() * liveIso else base
-                sh.hdrExposure = FloatArray(bracket.exp.size) {
-                    if (it == rIdx) 1f else ((bracket.exp[it].toDouble() * bracket.iso[it]) / ref).toFloat().coerceIn(0.02f, 50f)
-                }
+                sh.hdrExposure = FloatArray(bracket.exp.size) { ((bracket.exp[it].toDouble() * bracket.iso[it]) / base).toFloat().coerceIn(0.02f, 50f) }
             }
             sh.cutout = pendingCutout?.takeIf { SystemClock.elapsedRealtime() - it.atMs < 2_500L }
             pendingCutout = null
-            sh.needsBase = buffered != null && bracket != null
             synchronized(lock) { shot = sh }
             if (plan != null && plan.expNs * reqs.size >= 1_500_000_000L) {
                 longEndAt = SystemClock.elapsedRealtime() + (plan.expNs * reqs.size) / 1_000_000L + 800L
                 handler.post(longTick)
             }
-            if (buffered != null && bracket != null) {
-                val quality = maxOf(cfg.photoQuality, 97).coerceAtMost(100)
-                zslEncoder.execute {
-                    val bytes = runCatching { buffered.jpeg(quality) }.getOrNull()
-                    synchronized(lock) {
-                        if (shot !== sh) return@synchronized
-                        if (bytes == null) {
-                            shot = null
-                            handler.post { endLong(); ui.onMessage("Couldn't save that frame") }
-                            finishBusy()
-                        } else {
-                            sh.bufferedBase = bytes
-                            maybeProcess()
-                        }
-                    }
-                }
-            } else if (buffered != null) {
+            if (buffered != null) {
                 // the picture is already here: hand it to the normal pipeline without asking the camera for another
                 val quality = cfg.photoQuality.coerceIn(50, 100)
                 sh.fromBuffer = true
-                sh.iso = if (photoManualExposure()) cfg.iso else if (cfg.fastMovingObjects) zslIso else liveIso
+                sh.iso = if (photoManualExposure()) cfg.iso else zslIso
                 zslEncoder.execute {
                     val bytes = runCatching { buffered.jpeg(quality) }.getOrNull()
                     synchronized(lock) {
@@ -3555,11 +3526,6 @@ class CameraController(
             // Wait for every capture result as well as every JPEG so the face count is final
             // before deciding whether to run portrait and bokeh processing.
             return
-        }
-        if (sh.needsBase) {
-            val base = sh.bufferedBase ?: return // still being encoded
-            sh.jpegs.add(sh.hdrRef.coerceIn(0, sh.jpegs.size), base) // bracket order: darkest first
-            sh.bufferedBase = null
         }
         sh.started = true
         shot = null
