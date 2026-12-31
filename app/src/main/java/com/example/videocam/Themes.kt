@@ -24,6 +24,11 @@ object Themes {
         fun ch(s: Int) = (((a shr s) and 255) * (1 - t) + ((b shr s) and 255) * t).toInt() shl s
         return (0xFF shl 24) or ch(16) or ch(8) or ch(0)
     }
+    /** Pulls a theme colour toward the grey of the same brightness: 100 = full colour, 0 = neutral. */
+    fun tone(colour: Int, percent: Int): Int {
+        val y = (((colour shr 16) and 255) * 0.2126f + ((colour shr 8) and 255) * 0.7152f + (colour and 255) * 0.0722f).toInt()
+        return mix((0xFF shl 24) or (y shl 16) or (y shl 8) or y, colour, percent.coerceIn(0, 100) / 100f)
+    }
     val names get() = all.map { it.name }
     private fun prefs(c: Context) = c.getSharedPreferences("theme", Context.MODE_PRIVATE)
     fun current(c: Context): Int {
@@ -34,9 +39,11 @@ object Themes {
     }
     fun save(c: Context, i: Int) { prefs(c).edit().putInt("id3", i).commit() }
     fun load(c: Context) = all[current(c)].let {
-        Ui.ACCENT = it.accent.toInt(); Ui.ON_ACCENT = it.bg.toInt(); Ui.BG = it.bg.toInt(); Ui.BAR = it.card.toInt()
-        Ui.CARD = it.card.toInt(); Ui.TILE = mix(Ui.CARD, it.second.toInt(), 0.08f); Ui.STROKE = mix(Ui.CARD, it.second.toInt(), 0.18f)
-        Ui.MUTED = it.second.toInt(); Ui.TERTIARY = it.third.toInt(); Ui.REC = it.rec.toInt()
+        val k = get(c, "intensity", 100)
+        fun t(v: Long) = tone(v.toInt(), k)
+        Ui.ACCENT = t(it.accent); Ui.ON_ACCENT = t(it.bg); Ui.BG = t(it.bg); Ui.BAR = t(it.card)
+        Ui.CARD = t(it.card); Ui.TILE = mix(Ui.CARD, t(it.second), 0.08f); Ui.STROKE = mix(Ui.CARD, t(it.second), 0.18f)
+        Ui.MUTED = t(it.second); Ui.TERTIARY = t(it.third); Ui.REC = it.rec.toInt()
         corner = get(c, "corner", 1).coerceIn(0, 2); font = get(c, "font", 0).coerceIn(0, 3); motion = get(c, "motion", 1).coerceIn(0, 2)
         black = get(c, "black", 0) == 1
         if (black) { Ui.BG = 0xFF000000.toInt() }
@@ -82,6 +89,31 @@ object Themes {
         fun redraw() { scrolled = scroll.scrollY; reopen = true; dlg.dismiss(); a.recreate() }
         fun heading(t: String) = col.addView(Ui.text(a, t, 13f, Ui.ACCENT, bold = true).apply { setPadding(dp(4), dp(12), 0, dp(6)) })
         col.addView(Ui.text(a, "Appearance", 22f, Ui.TEXT, bold = true))
+        heading("Colour intensity")
+        val start = get(a, "intensity", 100)
+        val raw = all[current(a)].accent.toInt()
+        val value = Ui.text(a, "$start%", 13f, Ui.MUTED).apply { gravity = android.view.Gravity.END; minWidth = dp(44) }
+        val swatch = android.view.View(a).apply { background = Ui.rounded(a, tone(raw, start), 10f) }
+        val bar = android.widget.SeekBar(a).apply {
+            max = 100; progress = start
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: android.widget.SeekBar, v: Int, user: Boolean) {
+                    value.text = "$v%"
+                    swatch.background = Ui.rounded(a, tone(raw, v), 10f)
+                    if (user && v % 25 == 0) Haptics.tick(s)
+                }
+                override fun onStartTrackingTouch(s: android.widget.SeekBar) {}
+                override fun onStopTrackingTouch(s: android.widget.SeekBar) {
+                    if (s.progress != start) { put(a, "intensity", s.progress); redraw() }
+                }
+            })
+        }
+        row().apply {
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            addView(swatch, android.widget.LinearLayout.LayoutParams(dp(26), dp(26)).apply { leftMargin = dp(4) })
+            addView(bar, android.widget.LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+            addView(value)
+        }
         heading("Theme")
         var line = row()
         all.forEachIndexed { i, t ->
@@ -99,14 +131,15 @@ object Themes {
                 background = Ui.rounded(a, t.card.toInt(), 10f)
             }
             panel.addView(Ui.text(a, "1/60  ISO 100", 11f, t.second.toInt()))
-            panel.addView(android.view.View(a).apply { background = Ui.rounded(a, t.accent.toInt(), 3f) },
+            panel.addView(android.view.View(a).apply { background = Ui.rounded(a, tone(t.accent.toInt(), get(a, "intensity", 100)), 3f) },
                 android.widget.LinearLayout.LayoutParams(dp(72), dp(6)).apply { topMargin = dp(8) })
             val dots = android.widget.LinearLayout(a)
-            listOf(t.accent, t.second, t.third, t.rec).forEach { c ->
+            listOf(t.accent, t.second, t.third, t.rec).map { if (it == t.rec) it else tone(it.toInt(), get(a, "intensity", 100)).toLong() }.forEach { c ->
                 dots.addView(android.view.View(a).apply { background = Ui.rounded(a, c.toInt(), 8f) },
                     android.widget.LinearLayout.LayoutParams(dp(14), dp(14)).apply { topMargin = dp(8); rightMargin = dp(6) })
             }
             panel.addView(dots)
+            Ui.pressFx(card)
             card.addView(panel)
             card.addView(Ui.text(a, (if (chosen) "✓ " else "") + t.name, 12f, 0xFFECECEC.toInt()).apply { setPadding(dp(2), dp(6), 0, 0); minLines = 2 })
             line.addView(card, cell())
@@ -121,6 +154,7 @@ object Themes {
                     setPadding(0, dp(11), 0, dp(11))
                     background = Ui.rounded(a, if (i == now) Ui.ACCENT else Ui.CARD, 10f)
                     setOnClickListener { if (i != now) { put(a, key, i); redraw() } }
+                    Ui.pressFx(this)
                 }, cell())
             }
         }
@@ -131,6 +165,7 @@ object Themes {
         dlg.setContentView(scroll)
         dlg.show()
         Ui.sheet(dlg)
+        if (!reopen && scrolled == 0) Ui.stagger(col)
         scroll.post { scroll.scrollTo(0, scrolled) }
     }
 }

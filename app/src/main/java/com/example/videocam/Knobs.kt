@@ -34,6 +34,7 @@ open class KnobDrawable(
         setShadowLayer(1.5f * d, 0f, 0.5f * d, 0x55000000)
     }
     private val rect = RectF()
+    private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 0.5f * d; color = 0x26000000 }
     private var amount = 0f // 0 resting, 1 pressed
     private var pressed = false
     private var checked: Boolean? = null
@@ -55,7 +56,7 @@ open class KnobDrawable(
             pressed = down
             anim.cancel()
             anim.setFloatValues(amount, if (down) 1f else 0f)
-            anim.duration = if (down) 180L else 380L
+            anim.duration = if (down) 90L else 240L
             anim.interpolator = if (down) PathInterpolator(0.2f, 0f, 0f, 1f) else PathInterpolator(0.3f, 1.35f, 0.5f, 1f)
             anim.start()
         }
@@ -76,6 +77,7 @@ open class KnobDrawable(
         val y = bounds.exactCenterY()
         rect.set(x - w / 2, y - h / 2, x + w / 2, y + h / 2)
         canvas.drawRoundRect(rect, h / 2, h / 2, paint)
+        canvas.drawRoundRect(rect, h / 2, h / 2, rim)
     }
 
     override fun getIntrinsicWidth() = (boxW * d).toInt()

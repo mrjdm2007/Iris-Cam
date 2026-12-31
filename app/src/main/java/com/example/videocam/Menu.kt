@@ -72,6 +72,7 @@ object Menu {
         var query = ""
         val iconed = title == "Settings" || title == "Tools"
 
+        var pending: Runnable? = null
         fun row(label: String, action: () -> Unit, render: () -> Unit): View {
             val name = label.substringBefore(": ").removeSuffix("…")
             val value = if (label.contains(": ")) label.substringAfter(": ").removeSuffix("…") else ""
@@ -88,10 +89,18 @@ object Menu {
             var toggle: Switch? = null
             fun run() {
                 toggle?.let { it.isChecked = !it.isChecked; Haptics.tick(line) }
-                if (closesMenu(label)) dlg.dismiss()
-                action()
-                // a switch gets time to finish sliding; the rebuild then shows what really happened
-                if (dlg.isShowing) list.postDelayed({ if (dlg.isShowing) render() }, if (toggle != null) 260L else 0L)
+                val apply = Runnable {
+                    if (closesMenu(label)) dlg.dismiss()
+                    action()
+                    // one pending rebuild only, so quick taps never cut a sliding switch short
+                    pending?.let { list.removeCallbacks(it) }
+                    if (dlg.isShowing) Runnable { if (dlg.isShowing) render() }.also {
+                        pending = it
+                        list.postDelayed(it, if (toggle != null) 260L else 0L)
+                    }
+                }
+                // the switch starts moving first; the setting's own work follows on the next frame
+                if (toggle != null) line.postOnAnimation(apply) else apply.run()
             }
             // these open a list of choices, so "Off" is shown as a value rather than a switch
             val isList = listOf("Shutter angle", "Zebra", "Focus peaking", "Noise reduction", "Highlight roll-off", "Purkinje",
@@ -104,7 +113,7 @@ object Menu {
                 }
                 line.addView(toggle)
             } else {
-                line.addView(Ui.text(a, if (value.isEmpty()) "›" else value, if (value.isEmpty()) 20f else 13f, if (value.isEmpty() || value == "Off") Ui.MUTED else Ui.ACCENT).apply {
+                line.addView(Ui.text(a, if (value.isEmpty()) "›" else value, if (value.isEmpty()) 20f else 13f, Ui.MUTED).apply {
                     gravity = Gravity.END
                     setPadding(dp(12), 0, dp(2), 0)
                     maxWidth = dp(170)
@@ -124,7 +133,7 @@ object Menu {
             } + ("More" to left)
             for ((heading, rows) in groups) {
                 if (rows.isEmpty()) continue
-                list.addView(Ui.text(a, heading.uppercase(), 11f, Ui.ACCENT, bold = true).apply { letterSpacing = 0.12f; setPadding(dp(16), dp(18), 0, dp(8)) })
+                list.addView(Ui.text(a, heading, 13f, Ui.MUTED).apply { setPadding(dp(16), dp(22), 0, dp(8)) })
                 val card = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; background = Ui.surface(a, Ui.CARD, 20f, Ui.STROKE); clipToOutline = true }
                 rows.forEachIndexed { i, r ->
                     if (i > 0) card.addView(View(a).apply { setBackgroundColor(Ui.STROKE) },
@@ -191,7 +200,7 @@ object Menu {
         onVisible(title)
         Ui.track(dlg)
         render()
-        dlg.window?.decorView?.post { dlg.window?.decorView?.let { Ui.applyPressFx(it) }; if (!peeking) Ui.enter(list) }
+        dlg.window?.decorView?.post { dlg.window?.decorView?.let { Ui.applyPressFx(it) }; if (!peeking) Ui.stagger(list) }
         // a choice list opened from a row changes a value: redraw when this menu is in front again
         dlg.window?.decorView?.viewTreeObserver?.addOnWindowFocusChangeListener(
             ViewTreeObserver.OnWindowFocusChangeListener { focused -> if (focused) render() })

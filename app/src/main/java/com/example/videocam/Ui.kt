@@ -49,7 +49,7 @@ object Ui {
     fun rounded(c: Context, fill: Int, radiusDp: Float, stroke: Int? = null) = GradientDrawable().apply {
         setColor(fill)
         cornerRadius = Themes.radius * (if (radiusDp in 14f..30f) 12f else radiusDp) * c.resources.displayMetrics.density
-        if (stroke != null) setStroke(dp(c, 1), stroke)
+        if (stroke != null) setStroke(maxOf(1, (c.resources.displayMetrics.density * 0.75f).toInt()), stroke) // hairline
     }
 
     /** A rounded surface with a touch ripple. */
@@ -67,10 +67,11 @@ object Ui {
         if (spacing != 0f) letterSpacing = spacing
         if (lineSpacing != 1f) setLineSpacing(0f, lineSpacing)
         includeFontPadding = false
+        fontFeatureSettings = "tnum" // changing numbers keep their width instead of jittering
     }
 
     fun sectionLabel(c: Context, t: String) =
-        text(c, t.uppercase(), 11f, ACCENT, bold = true, spacing = 0.16f).apply {
+        text(c, t, 13f, MUTED).apply {
             setPadding(dp(c, 4), dp(c, 20), dp(c, 4), dp(c, 10))
         }
 
@@ -137,6 +138,7 @@ object Ui {
                 background = rounded(c, ACCENT, 20f)
                 isClickable = true
                 setOnClickListener { onClose() }
+                pressFx(this)
             }
         )
         column.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP))
@@ -198,7 +200,7 @@ object Ui {
         }
         val sla = android.animation.StateListAnimator()
         sla.addState(intArrayOf(android.R.attr.state_pressed), anim(depth, 90, android.view.animation.DecelerateInterpolator()))
-        sla.addState(intArrayOf(), anim(1f, 260, android.view.animation.PathInterpolator(0.3f, 1.3f, 0.5f, 1f)))
+        sla.addState(intArrayOf(), anim(1f, 200, android.view.animation.PathInterpolator(0.3f, 1.3f, 0.5f, 1f)))
         v.stateListAnimator = sla
     }
 
@@ -221,6 +223,19 @@ object Ui {
         root.translationY = root.resources.displayMetrics.density * 8f
         root.animate().alpha(1f).translationY(0f).setStartDelay(0L).setDuration((240 * Themes.speed).toLong()).withLayer()
             .setInterpolator(android.view.animation.PathInterpolator(0.05f, 0.7f, 0.1f, 1f)).start()
+    }
+
+    /** Children rise into place one after another. */
+    fun stagger(group: ViewGroup) {
+        if (Themes.speed == 0f) return
+        val lift = group.resources.displayMetrics.density * 14f
+        for (i in 0 until minOf(group.childCount, 10)) group.getChildAt(i).let { v ->
+            v.alpha = 0f
+            v.translationY = lift
+            v.animate().alpha(1f).translationY(0f).setStartDelay(i * 28L).setDuration((260 * Themes.speed).toLong())
+                .setInterpolator(android.view.animation.PathInterpolator(0.05f, 0.7f, 0.1f, 1f))
+                .withEndAction { v.animate().startDelay = 0L }.start()
+        }
     }
 
     // ---------- dialogs ----------
@@ -357,5 +372,6 @@ object Ui {
             .setView(ScrollView(c).apply { addView(col) })
             .show()
         sheet(dlg!!)
+        stagger(card)
     }
 }

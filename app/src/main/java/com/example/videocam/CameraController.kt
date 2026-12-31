@@ -3999,7 +3999,24 @@ class CameraController(
             writeExif(uri, sh)
             finishImageUri(uri)
         }
+        if (sh?.fast != true) frameCopy(uri, name)
         return uri
+    }
+
+    /** A failed frame never affects the photo itself. */
+    private fun frameCopy(src: Uri, name: String) {
+        try {
+            val framed = PhotoFrame.render(ctx, src) ?: return
+            val uri = newImageUri(name.removeSuffix(".jpg") + "_frame.jpg", "image/jpeg")
+            deleteOnFailure(uri) {
+                ctx.contentResolver.openOutputStream(uri)!!.use { check(framed.compress(Bitmap.CompressFormat.JPEG, 97, it)) }
+                finishImageUri(uri)
+            }
+            framed.recycle()
+        } catch (t: Throwable) {
+            Log.w("IrisCam", "Framed copy failed", t)
+            handler.post { ui.onMessage("Photo saved, but the framed copy failed") }
+        }
     }
 
     /** Area-friendly downscale (halving first) so 8 MP keeps the detail and averages out noise. */
@@ -4054,6 +4071,7 @@ class CameraController(
                 writeExif(uri, sh)
                 finishImageUri(uri)
             }
+            if (sh?.fast != true) frameCopy(uri, name)
             if (wantHdr) {
                 // check the finished file, after the metadata was written
                 val kept = runCatching { ctx.contentResolver.openInputStream(uri)!!.use {

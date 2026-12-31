@@ -432,6 +432,10 @@ object CineLut {
         val skinA = if (d.pure) 0f else ToneFx.skinAmount()
         // 32-row bands spread over the cores the Performance setting allows
         val band = 32
+        if (!deep && d.pure) {
+            fastGrade(src, out, d, amount)
+            return out
+        }
         Perf.parallelFor((h + band - 1) / band) { bi ->
             val y0 = bi * band
             val rows = minOf(band, h - y0)
@@ -468,6 +472,54 @@ object CineLut {
             }
         }
         return out
+    }
+
+    /** 8-bit fast path for pure LUTs (colour enhance): table lookups for the cell positions. */
+    private fun fastGrade(src: Bitmap, out: Bitmap, d: Data, amount: Float) {
+        val n = d.n
+        val w = src.width
+        val h = src.height
+        val lut = IntArray(n * n * n * 3) { (d.floats[it].coerceIn(0f, 1f) * 4080f + 0.5f).toInt() }
+        val cell = IntArray(256) { minOf(it * (n - 1) / 255, n - 2) }
+        val frac = IntArray(256) { (it * (n - 1) * 256 + 127) / 255 - cell[it] * 256 }
+        // same float maths and 8-point blend as sample(), so colours match exactly; only repeated work is skipped
+        val cell = IntArray(256) { min((it / 255f * (n - 1)).toInt(), n - 2) }
+        val frac = FloatArray(256) { it / 255f * (n - 1) - cell[it] }
+        val f = d.floats
+        val sg = 3 * n
+        val sb = 3 * n * n
+        val band = 32
+        Perf.parallelFor((h + band - 1) / band) { bi ->
+            val y0 = bi * band
+            val rows = minOf(band, h - y0)
+            val buf = IntArray(w * rows)
+            src.getPixels(buf, 0, w, 0, y0, w, rows)
+            var last = 0
+            var lastOut = 0
+            var have = false
+            for (i in buf.indices) {
+                val px = buf[i]
+                if (have && px == last) { buf[i] = lastOut; continue }
+                val r = (px shr 16) and 255
+                val g = (px shr 8) and 255
+                val b = px and 255
+                val x = frac[r]; val y = frac[g]; val z = frac[b]
+                val p = cell[b] * sb + cell[g] * sg + cell[r] * 3
+                val a0 = (1f - x) * (1f - y); val a1 = x * (1f - y); val a2 = (1f - x) * y; val a3 = x * y
+                val u = 1f - z
+                var res = px and 0xFF000000.toInt()
+                for (c in 0..2) {
+                    val k = p + c
+                    val graded = u * (a0 * f[k] + a1 * f[k + 3] + a2 * f[k + sg] + a3 * f[k + sg + 3]) +
+                        z * (a0 * f[k + sb] + a1 * f[k + sb + 3] + a2 * f[k + sb + sg] + a3 * f[k + sb + sg + 3])
+                    val from = (if (c == 0) r else if (c == 1) g else b) / 255f
+                    res = res or (q(from + (graded - from) * amount) shl (16 - c * 8))
+                }
+                last = px; lastOut = res; have = true
+                buf[i] = res
+            }
+            out.setPixels(buf, 0, w, 0, y0, w, rows)
+        }
     }
 
     // ---------- procedural generation ----------

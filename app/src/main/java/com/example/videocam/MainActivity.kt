@@ -200,6 +200,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
     /** Holds a blurred copy of the last picture over a mode or lens switch, then fades into the new one. */
     private fun smoothSwitch(label: String, zoomTo: Float, change: () -> Unit) {
         if (swap != null) return // one switch at a time: fast repeated taps can't stack camera restarts
+        // photo / video is quicker; the lens switch keeps its own pace
+        val quick = label == "Photo" || label == "Video"
+        val inMs = if (quick) 130L else SWITCH_IN_MS
+        val outMs = if (quick) 180L else SWITCH_OUT_MS
         val w = tv.width
         val h = tv.height
         // the renderer's own copy of the picture first: getBitmap came out black in the screen recording
@@ -230,7 +234,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         fun differs(a: android.graphics.RectF, b: android.graphics.RectF) =
             maxOf(Math.abs(a.left - b.left), Math.abs(a.top - b.top), Math.abs(a.right - b.right), Math.abs(a.bottom - b.bottom)) >= dp(4)
         var glide: (android.graphics.RectF, Long, Runnable) -> Unit = { _, _, done -> done.run() }
-        var lead = SWITCH_IN_MS
+        var lead = inMs
         if (shot != null) {
             val at = IntArray(2); tv.getLocationInWindow(at)
             val base = IntArray(2); root.getLocationInWindow(base)
@@ -325,11 +329,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     }
                 }
             }
-            soft.animate().alpha(1f).setDuration(SWITCH_IN_MS).start()
+            soft.animate().alpha(1f).setDuration(inMs).start()
             // only ever scale up: shrinking the frame showed a black border around it
             val end = if (zoomTo > 1f) 1.08f else 1.03f
             zoomer = android.animation.ValueAnimator.ofFloat(1f, end).apply {
-                duration = SWITCH_IN_MS
+                duration = inMs
                 interpolator = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
                 addUpdateListener {
                     val k = it.animatedValue as Float
@@ -358,14 +362,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     val age = SystemClock.elapsedRealtime() - since
                     // reveal once the new session is up and drawing; the other two are safety nets
                     val drawn = readyNo != ready && previewFrameNo > readyFrame + 1
-                    if ((age > 80 && drawn) || (age > 900 && previewFrameNo > start + 3) || age > 2500) {
+                    if ((age > (if (quick) 40 else 80) && drawn) || (age > 900 && previewFrameNo > start + 3) || age > 2500) {
                         val took = SystemClock.elapsedRealtime() - tapped
                         android.util.Log.i("IrisCam", "SWITCH $label: $took ms")
                         lastSwitchMs = took // shown in the load readout
                         val now = previewRect()
                         remember(now)
-                        glide(now, 200L, Runnable {
-                            cover.animate().alpha(0f).setDuration(SWITCH_OUT_MS).setInterpolator(android.view.animation.AccelerateDecelerateInterpolator())
+                        glide(now, if (quick) 120L else 200L, Runnable {
+                            cover.animate().alpha(0f).setDuration(outMs).setInterpolator(android.view.animation.AccelerateDecelerateInterpolator())
                                 .withEndAction { clear() }.start()
                         })
                     } else ui.postDelayed(this, 16)
@@ -375,7 +379,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             Unit
         }
         if (shot != null && expected != null && differs(oldRect, expected)) {
-            lead = 340L
+            lead = if (quick) 170L else 340L
             glide(expected, lead, Runnable {})
         } else zoomer?.start()
         // Restarting the camera can block the UI thread, so let the animation finish first.
@@ -996,9 +1000,40 @@ class MainActivity : Activity(), CameraController.Callbacks {
     }
 
     private var lastToast: Toast? = null
+    private var pill: TextView? = null
+    private val hidePill = Runnable {
+        pill?.let { v -> v.animate().alpha(0f).translationY(-dp(12).toFloat()).setDuration(180)
+            .setInterpolator(android.view.animation.AccelerateInterpolator()).withEndAction { v.visibility = View.GONE }.start() }
+    }
+
+    /** A message that drops in over the camera. Over menus and dialogs the system toast is used, so it isn't hidden. */
     fun toast(s: String) {
         lastToast?.cancel()
-        lastToast = Toast.makeText(this, s, Toast.LENGTH_SHORT).also { it.show() }
+        pill?.let { it.removeCallbacks(hidePill); it.animate().cancel() }
+        if (!::root.isInitialized || !hasWindowFocus()) {
+            pill?.visibility = View.GONE
+            lastToast = Toast.makeText(this, s, Toast.LENGTH_SHORT).also { it.show() }
+            return
+        }
+        val v = pill ?: Ui.text(this, "", 13f, Color.WHITE).apply {
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            background = Ui.rounded(context, 0xE61C1C1E.toInt(), 20f)
+            gravity = Gravity.CENTER
+            maxWidth = dp(300)
+            visibility = View.GONE
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            root.addView(this, lp(WRAP, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL, t = dp(96)))
+            pill = this
+        }
+        v.text = s
+        v.bringToFront()
+        if (v.visibility != View.VISIBLE) {
+            v.visibility = View.VISIBLE
+            v.alpha = 0f
+            v.translationY = -dp(16).toFloat()
+        }
+        v.animate().alpha(1f).translationY(0f).setDuration(260).setInterpolator(android.view.animation.OvershootInterpolator(1.4f)).start()
+        v.postDelayed(hidePill, 2200)
     }
 
     private fun lp(w: Int, h: Int, g: Int, l: Int = 0, t: Int = 0, r: Int = 0, b: Int = 0) =
@@ -1042,8 +1077,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         fun to(v: Float, ms: Long) = android.animation.ObjectAnimator.ofPropertyValuesHolder(null as Any?,
             android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, v),
             android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, v)).setDuration(ms)
-        addState(intArrayOf(android.R.attr.state_pressed), to(0.92f, 70))
-        addState(intArrayOf(), to(1f, 160))
+        addState(intArrayOf(android.R.attr.state_pressed), to(0.94f, 60))
+        addState(intArrayOf(), to(1f, 140))
     }
 
     private fun chip(text: String, onLong: (() -> Unit)? = null, onClick: () -> Unit): TextView =
@@ -2027,12 +2062,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 view.visibility = View.VISIBLE
                 view.alpha = 0f
                 view.translationX = -dp(18).toFloat()
-                view.animate().alpha(1f).translationX(0f).setDuration(180L).start()
+                view.animate().alpha(1f).translationX(0f).setDuration(240L).setInterpolator(android.view.animation.OvershootInterpolator(1.2f)).start()
             }
         } else {
             controls.forEach { view ->
                 view.animate().cancel()
-                view.animate().alpha(0f).translationX(-dp(18).toFloat()).setDuration(140L)
+                view.animate().alpha(0f).translationX(-dp(18).toFloat()).setDuration(140L).setInterpolator(android.view.animation.AccelerateInterpolator())
                     .withEndAction {
                         view.visibility = View.GONE
                         view.alpha = 1f
@@ -2054,9 +2089,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 chip.visibility = View.VISIBLE
                 chip.alpha = 0f
                 chip.translationX = -dp(16).toFloat()
-                chip.animate().alpha(1f).translationX(0f).setDuration(180L).start()
+                chip.animate().alpha(1f).translationX(0f).setDuration(240L).setInterpolator(android.view.animation.OvershootInterpolator(1.2f)).start()
             } else {
-                chip.animate().alpha(0f).translationX(-dp(16).toFloat()).setDuration(140L)
+                chip.animate().alpha(0f).translationX(-dp(16).toFloat()).setDuration(140L).setInterpolator(android.view.animation.AccelerateInterpolator())
                     .withEndAction { chip.visibility = View.GONE; chip.alpha = 1f; chip.translationX = 0f }.start()
             }
         }
@@ -2066,9 +2101,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 view.visibility = View.VISIBLE
                 view.alpha = 0f
                 view.translationX = -dp(16).toFloat()
-                view.animate().alpha(1f).translationX(0f).setDuration(180L).start()
+                view.animate().alpha(1f).translationX(0f).setDuration(240L).setInterpolator(android.view.animation.OvershootInterpolator(1.2f)).start()
             } else {
-                view.animate().alpha(0f).translationX(-dp(16).toFloat()).setDuration(140L)
+                view.animate().alpha(0f).translationX(-dp(16).toFloat()).setDuration(140L).setInterpolator(android.view.animation.AccelerateInterpolator())
                     .withEndAction { view.visibility = View.GONE; view.alpha = 1f; view.translationX = 0f }.start()
             }
         }
@@ -2114,16 +2149,17 @@ class MainActivity : Activity(), CameraController.Callbacks {
         root.addView(eyeView, lp(MATCH, MATCH, Gravity.CENTER))
         // live CPU / GPU / RAM load in the very corner: no padding, tiny, colour coded green / yellow / red
         statsView = TextView(this).apply {
-            textSize = 8.5f
-            typeface = android.graphics.Typeface.MONOSPACE
+            textSize = 9.5f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            fontFeatureSettings = "tnum"
             includeFontPadding = false
-            setPadding(dp(8), dp(3), dp(8), dp(3))
+            setPadding(dp(10), dp(5), dp(10), dp(5))
             background = materialSurface(0xCC121214.toInt(), 10, 0x00000000)
             setShadowLayer(3f, 0f, 0f, Color.BLACK)
             isClickable = false
             isFocusable = false
         }
-        root.addView(statsView, lp(WRAP, WRAP, Gravity.TOP or Gravity.START))
+        root.addView(statsView, lp(WRAP, WRAP, Gravity.TOP or Gravity.START).apply { setMargins(dp(6), dp(4), 0, 0) })
         audioAlert = TextView(this).apply {
             setTextColor(Color.WHITE)
             textSize = 12f
@@ -3172,7 +3208,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
             put("histogram", W - right - hs[0] - dp(8), insT + dp(11), false)
             frames.firstOrNull { it.key == "histogram" }?.translationZ = dp(8).toFloat()
             val sBottom = (out["focusLock"]?.get(1) ?: minOf(topOf("rec", bottomEdge), topOf("mode", bottomEdge), topOf("thumb", bottomEdge))) - g
-            out["focusSlider"] = intArrayOf(W - right - sliderW, sTop, sliderW, (sBottom - sTop).coerceAtLeast(dp(120)))
+            // one length from the screen size alone, so photo and video match
+            val long = (H * 0.45f).roundToInt()
+            out["focusSlider"] = intArrayOf(W - right - sliderW, maxOf(sTop, sBottom - long), sliderW, long)
         } else {
             val top = chromeBottomPx + g
             // bottom row first, so nothing can push the photo / video switch out of its corner
@@ -3181,7 +3219,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val rc = planSize("rec")
             put("rec", leftOf("mode", W - right) - dp(14) - rc[0], (H * 0.966f).roundToInt() - rc[1], true)
             val sliderBottom = minOf((H * 0.838f).roundToInt(), topOf("mode", bottomEdge) - g)
-            val slider = intArrayOf(W - right - sliderW, top, sliderW, (sliderBottom - top).coerceAtLeast(dp(120)))
+            // one length from the screen size alone, so photo and video match
+            val long = (H * 0.5f).roundToInt()
+            val slider = intArrayOf(W - right - sliderW, maxOf(top, sliderBottom - long), sliderW, long)
             out["focusSlider"] = slider
             placed.add(intArrayOf(slider[0], slider[1], slider[0] + slider[2], slider[1] + slider[3]))
             val colRight = slider[0] - g // right edge of the AF / LOCK / gallery column
@@ -3470,22 +3510,29 @@ class MainActivity : Activity(), CameraController.Callbacks {
             statsView.visibility = View.GONE
             return
         }
-        statsView.visibility = View.VISIBLE
+        if (statsView.visibility != View.VISIBLE) {
+            statsView.visibility = View.VISIBLE
+            statsView.alpha = 0f
+            statsView.animate().alpha(1f).setDuration(220).start()
+        }
         SysStats.update(this)
         val sb = android.text.SpannableStringBuilder()
-        fun part(label: String, v: Int) {
+        fun add(text: String, color: Int) {
             val start = sb.length
-            sb.append(label).append(v.toString().padStart(3)).append("% ")
-            sb.setSpan(android.text.style.ForegroundColorSpan(loadColor(v)), start, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.append(text)
+            sb.setSpan(android.text.style.ForegroundColorSpan(color), start, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
-        part("CPU", SysStats.cpu)
-        part(if (SysStats.gpuEstimated) "GPU~" else "GPU", SysStats.gpu)
-        sb.append("RAM ${SysStats.ram}MB ${SysStats.ramParts} ")
+        fun part(label: String, value: String, color: Int) {
+            if (sb.isNotEmpty()) add("   ", 0)
+            add("$label ", 0xFF9A9AA0.toInt())
+            add(value, color)
+        }
+        part("CPU", "${SysStats.cpu}%", loadColor(SysStats.cpu))
+        part("GPU", "${if (SysStats.gpuEstimated) "~" else ""}${SysStats.gpu}%", loadColor(SysStats.gpu))
+        part("RAM", "${SysStats.ram} MB", Color.WHITE)
         val hot = SysStats.temp >= 43f || thermal >= 3
-        val start = sb.length
-        sb.append("${SysStats.temp.toInt()}°C").append(if (hot) " OVERHEATING" else if (SysStats.temp >= 39f || thermal >= 2) " HOT" else "")
-        sb.setSpan(android.text.style.ForegroundColorSpan(if (hot) Color.RED else if (SysStats.temp >= 39f) Color.YELLOW else Color.GREEN), start, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        if (lastSwitchMs > 0) sb.append(" SW ${lastSwitchMs}ms")
+        part("TEMP", "${SysStats.temp.toInt()}°C",
+            if (hot) 0xFFFF453A.toInt() else if (SysStats.temp >= 39f || thermal >= 2) 0xFFFFD60A.toInt() else 0xFF4CD964.toInt())
         statsView.text = sb
     }
 
@@ -4649,7 +4696,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private val SETTINGS_KEYS = listOf(
         "JPEG quality", "Photo preview", "Video preview", "Autofocus:", "Autofocus eye", "Anti-flicker", "ZSL", "2x method",
         "Portrait photo model", "Edge enhancement", "Contrast by lens", "Skin-tone protection", "Chromatic aberration", "Auto LUT strength",
-        "App UI", "1.4x button", "Histogram", "Load readout", "Haptic feedback", "Screen Light", "Lighting conditions",
+        "Photo frame", "App UI", "1.4x button", "Histogram", "Load readout", "Haptic feedback", "Screen Light", "Lighting conditions",
         "Performance", "Phone capabilities", "Location tag", "Settings guide", "Check for updates"
     )
 
@@ -4704,7 +4751,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             Menu.Section("Lenses and zoom", listOf("Lens names and IDs", "2x method")),
             Menu.Section("Image processing", listOf("Portrait photo model", "Edge enhancement", "Contrast by lens", "Skin-tone", "Chromatic", "Auto LUT")),
             Menu.Section("Flash and double exposure", listOf("Flash brightness", "Double exposure opacity", "Double exposure blend")),
-            Menu.Section("Screen and controls", listOf("Appearance", "App UI", "1.4x button", "Histogram", "Load readout", "Haptic")),
+            Menu.Section("Screen and controls", listOf("Appearance", "Photo frame", "App UI", "1.4x button", "Histogram", "Load readout", "Haptic")),
             Menu.Section("Lighting tools", listOf("Screen Light", "Lighting conditions")),
             Menu.Section("Device", listOf("Performance", "Phone capabilities")),
             Menu.Section("Privacy", listOf("Location tag", "Privacy policy")),
@@ -4742,6 +4789,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                     }
                 },
                 "Appearance" to { Themes.show(this) },
+                "Photo frame…" to { PhotoFrame.show(this) },
                 "Reset video settings" to { confirmModeReset(true) },
                 "Reset photo settings" to { confirmModeReset(false) },
                 "Reset everything to defaults" to { confirmReset() }
@@ -4792,7 +4840,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         chatBubble?.apply {
             performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
             scaleX = 1.35f; scaleY = 1.35f
-            animate().scaleX(1f).scaleY(1f).setDuration(300).start()
+            animate().scaleX(1f).scaleY(1f).setDuration(300).setInterpolator(android.view.animation.OvershootInterpolator()).start()
         }
         toast("${line.from}: ${line.text}")
     }
@@ -6274,19 +6322,38 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private val galleryExec = Executors.newSingleThreadExecutor()
     private var galleryRequest = 0
+    private val thumbCache = java.util.concurrent.ConcurrentHashMap<Boolean, Pair<Uri, android.graphics.Bitmap>>()
 
     /** Finds the newest photo or clip and its thumbnail without holding up the screen. */
     private fun loadLatestClip() {
         val request = ++galleryRequest
         val photo = cfg.mode == 1
         if (galleryExec.isShutdown) return
+        thumbCache[photo]?.let { thumb.setImageBitmap(it.second) } // shown at once, then checked below
         galleryExec.execute {
+            val file = java.io.File(cacheDir, if (photo) "thumb_photo.png" else "thumb_video.png")
+            // after a restart the last thumbnail comes from disk while the library is searched
+            if (thumbCache[photo] == null) android.graphics.BitmapFactory.decodeFile(file.path)?.let { saved ->
+                runOnUiThread { if (request == galleryRequest && !isDestroyed) thumb.setImageBitmap(saved) }
+            }
             val c = (if (photo) queryPhotos(1) else queryClips(1)).firstOrNull()
-            val bmp = c?.let { runCatching { contentResolver.loadThumbnail(it.first, android.util.Size(192, 192), null) }.getOrNull() }
+            val bmp = c?.let { found ->
+                thumbCache[photo]?.takeIf { it.first == found.first }?.second
+                    ?: runCatching { contentResolver.loadThumbnail(found.first, android.util.Size(192, 192), null) }.getOrNull()?.also { fresh ->
+                        thumbCache[photo] = found.first to fresh
+                        runCatching { file.outputStream().use { fresh.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
+                    }
+            }
+            if (c == null) { thumbCache.remove(photo); file.delete() }
             runOnUiThread {
                 if (request != galleryRequest || isDestroyed) return@runOnUiThread // a newer lookup has started
+                val fresh = lastClip != null && c != null && lastClip != c.first
                 lastClip = c?.first
                 if (c == null) thumb.setImageDrawable(null) else if (bmp != null) thumb.setImageBitmap(bmp)
+                if (fresh && bmp != null && Themes.speed > 0f) { // a new shot lands in the gallery button
+                    thumb.scaleX = 0.7f; thumb.scaleY = 0.7f
+                    thumb.animate().scaleX(1f).scaleY(1f).setDuration(320).setInterpolator(android.view.animation.OvershootInterpolator()).start()
+                }
             }
         }
     }
