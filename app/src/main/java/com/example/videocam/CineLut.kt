@@ -479,9 +479,6 @@ object CineLut {
         val n = d.n
         val w = src.width
         val h = src.height
-        val lut = IntArray(n * n * n * 3) { (d.floats[it].coerceIn(0f, 1f) * 4080f + 0.5f).toInt() }
-        val cell = IntArray(256) { minOf(it * (n - 1) / 255, n - 2) }
-        val frac = IntArray(256) { (it * (n - 1) * 256 + 127) / 255 - cell[it] * 256 }
         // same float maths and 8-point blend as sample(), so colours match exactly; only repeated work is skipped
         val cell = IntArray(256) { min((it / 255f * (n - 1)).toInt(), n - 2) }
         val frac = FloatArray(256) { it / 255f * (n - 1) - cell[it] }
