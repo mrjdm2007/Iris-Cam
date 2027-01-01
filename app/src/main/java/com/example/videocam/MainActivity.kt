@@ -172,7 +172,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
     }
 
-    private val BURST_MAX = 20
+    private val BURST_MAX = 30
     private val SWITCH_IN_MS = 220L
     private val SWITCH_OUT_MS = 320L
     private var swap: View? = null
@@ -631,6 +631,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 ui.edit().putBoolean("layout_v4", true).apply()
             }
         }
+        getSharedPreferences("iris_ui", MODE_PRIVATE).let { ui ->
+            if (!ui.getBoolean("layout_v5", false)) { // forget an old readout position once, so it moves to its own place
+                listOf("layout", "layout_14").forEach { getSharedPreferences(it, MODE_PRIVATE).edit().remove("loadMeter").apply() }
+                ui.edit().putBoolean("layout_v5", true).apply()
+            }
+        }
         pendingQ14Exit = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("q14_active", false)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         store = Store(this)
@@ -923,13 +929,13 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private var burstAt = 0L
 
     private fun burstAllowed() = cfg.mode == 1 && cfg.fastMovingObjects && cfg.timer == 0 && cfg.scene == 0 &&
-        cfg.flashMode == 0 && longLeft < 0
+        cfg.flashMode == 0 && longLeft < 0 && cam.preShots() == 1
 
     private val burstTick: Runnable = object : Runnable {
         override fun run() {
             if (!burstHeld || !activityResumed || !burstAllowed() || burstShots >= BURST_MAX) return
-            // one frame at a time, at most about 8 a second; a full queue just waits for room
-            if (SystemClock.elapsedRealtime() - burstAt >= 120L && !cam.busy && cam.jobs < cam.photoQueueLimit) burstShot()
+            // one frame at a time, at most about 10 a second; a full queue just waits for room
+            if (SystemClock.elapsedRealtime() - burstAt >= 100L && !cam.busy && cam.jobs < cam.photoQueueLimit) burstShot()
             ui.postDelayed(this, 30L)
         }
     }
@@ -2154,6 +2160,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         root.addView(eyeView, lp(MATCH, MATCH, Gravity.CENTER))
         // live CPU / GPU / RAM load in the very corner: no padding, tiny, colour coded green / yellow / red
         statsView = LoadMeter(this)
+        applyReadoutLook()
+        statsView.setOnClickListener { showLoadReadout() }
         drag("loadMeter", statsView, WRAP, WRAP, Gravity.TOP or Gravity.START, 0, 0, 0, 0)
         audioAlert = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -2294,16 +2302,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             applyLive()
         }
         toolsCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        tFast = chip("") {
-            if (!cam.manualSensor) toast("Fast Moving Objects needs manual exposure on this lens")
-            else {
-                cfg.fastMovingObjects = !cfg.fastMovingObjects
-                cfgDirty = true
-                dropHdrForFast()
-                applyLive()
-                refreshUi()
-                toast("Fast Moving Objects ${if (cfg.fastMovingObjects) "on" else "off"}")
-            }
+        tFast = chip("", { showFastSheet() }) {
+            if (cfg.fastMovingObjects) setFast(false) else showFastSheet()
         }
         tFast.text = iconText(R.drawable.ic_fast, "")
         tFast.contentDescription = "Fast moving objects"
@@ -2872,7 +2872,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val vis = kids()
             vis.forEachIndexed { i, f ->
                 f.animate().x(gear.x).y(gear.y).alpha(0f).scaleX(0.8f).scaleY(0.8f)
-                    .setStartDelay((vis.size - 1 - i) * 18L).setDuration(170).setInterpolator(ease).start()
+                    .setStartDelay((vis.size - 1 - i) * 12L).setDuration(140).setInterpolator(ease).start()
             }
             drawerBg?.animate()?.alpha(0f)?.scaleX(0.3f)?.scaleY(0.15f)?.setStartDelay(60)?.setDuration(200)?.start()
             root.postDelayed({
@@ -2894,7 +2894,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 val tx = f.x; val ty = f.y
                 f.x = gear.x; f.y = gear.y; f.alpha = 0f; f.scaleX = 0.8f; f.scaleY = 0.8f
                 f.animate().x(tx).y(ty).alpha(1f).scaleX(1f).scaleY(1f)
-                    .setStartDelay(i * 22L).setDuration(220).setInterpolator(ease).start()
+                    .setStartDelay(i * 14L).setDuration(180).setInterpolator(ease).start()
             }
             drawerBg?.let {
                 it.alpha = 0f; it.scaleX = 0.3f; it.scaleY = 0.15f
@@ -3232,20 +3232,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val colRight = slider[0] - g // right edge of the AF / LOCK / gallery column
 
             put("histogram", left, top, false)
-            run {
-                val lm = planSize("loadMeter")
-                if (lm[0] > 0) {
-                    val stripRight = if (::tv.isInitialized && tv.width > 0 && tv.left > left + dp(120)) tv.left else (W * 0.2f).roundToInt()
-                    val fit = ((stripRight - left - g) / lm[0].toFloat()).coerceIn(0.6f, 1f)
-                    val w = (lm[0] * fit).roundToInt()
-                    val h = (lm[1] * fit).roundToInt()
-                    val y = botOf("histogram", top) + g
-                    out["loadMeter"] = intArrayOf(left, y, w, h)
-                    placed.add(intArrayOf(left, y, left + w, y + h))
-                }
-            }
             put("focusTools", colRight - planSize("focusTools")[0], top, false)
             put("focusLock", colRight - planSize("focusLock")[0], botOf("focusTools", top) + g, false)
+            // the load readout has its own corner at the top right, well away from the histogram
+            put("loadMeter", colRight - planSize("focusTools")[0] - g - planSize("loadMeter")[0], top, false)
 
             val th = planSize("thumb")
             put("thumb", colRight - th[0], topOf("mode", bottomEdge) - dp(12) - th[1], true)
@@ -3551,6 +3541,181 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 if (hot) 0xFFFF453A.toInt() else if (warm) 0xFFFFD60A.toInt() else 0xFF4CD964.toInt())))
     }
 
+    private fun applyReadoutLook() {
+        val p = getSharedPreferences("iris_ui", MODE_PRIVATE)
+        statsView.show(p.getInt("stats_tiles", 15), p.getBoolean("stats_graphs", true))
+    }
+
+    /** Load readout menu: live details, and what the on-screen panel shows. Opened by tapping the panel or from Settings. */
+    private fun showLoadReadout() {
+        val p = getSharedPreferences("iris_ui", MODE_PRIVATE)
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(4), dp(20), dp(16)) }
+        fun card(title: String): LinearLayout {
+            box.addView(Ui.sectionLabel(this, title))
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = Ui.rounded(this@MainActivity, Ui.CARD, 18f)
+                box.addView(this, LinearLayout.LayoutParams(MATCH, WRAP))
+            }
+        }
+        fun row(into: LinearLayout, name: String, tap: (() -> Unit)? = null): TextView {
+            val line = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(48)
+                setPadding(dp(16), dp(8), dp(16), dp(8))
+                if (tap != null) { setOnClickListener { tap() }; Ui.pressFx(this) }
+            }
+            line.addView(Ui.text(this, name, 15f, Ui.TEXT), LinearLayout.LayoutParams(0, WRAP, 1f))
+            val value = Ui.text(this, "", 14f, Ui.ACCENT, bold = true).apply { gravity = Gravity.END }
+            line.addView(value)
+            into.addView(line)
+            return value
+        }
+
+        val live = card("NOW")
+        val cpu = row(live, "Processor (CPU)")
+        val gpu = row(live, "Graphics (GPU)")
+        val ram = row(live, "Memory used by Iris Cam")
+        val temp = row(live, "Battery temperature")
+        val switched = row(live, "Last camera switch")
+        fun fill() {
+            cpu.text = "${SysStats.cpu}%"
+            gpu.text = "${SysStats.gpu}%" + if (SysStats.gpuEstimated) " (estimate)" else ""
+            ram.text = "${SysStats.ram} MB"
+            val state = if (SysStats.temp >= 43f || thermal >= 3) "Hot" else if (SysStats.temp >= 39f || thermal >= 2) "Warm" else "Normal"
+            temp.text = "${SysStats.temp.toInt()}°C · $state"
+            switched.text = if (lastSwitchMs > 0L) "$lastSwitchMs ms" else "None yet"
+        }
+
+        val options = card("ON THE CAMERA SCREEN")
+        val renders = ArrayList<() -> Unit>()
+        fun toggle(name: String, on: () -> Boolean, flip: () -> Unit) {
+            var value: TextView? = null
+            fun render() {
+                value?.text = if (on()) "On" else "Off"
+                value?.setTextColor(if (on()) Ui.ACCENT else Ui.MUTED)
+            }
+            value = row(options, name) { flip(); applyReadoutLook(); updateStats(); renders.forEach { it() } }
+            renders.add { render() }
+            render()
+        }
+        toggle("Show readout", { statsOn() }) { p.edit().putBoolean("stats_on", !statsOn()).apply() }
+        toggle("History graphs", { p.getBoolean("stats_graphs", true) }) {
+            p.edit().putBoolean("stats_graphs", !p.getBoolean("stats_graphs", true)).apply()
+        }
+        listOf("CPU", "GPU", "RAM", "Temperature").forEachIndexed { i, name ->
+            toggle(name, { p.getInt("stats_tiles", 15) and (1 shl i) != 0 }) {
+                val next = p.getInt("stats_tiles", 15) xor (1 shl i)
+                if (next != 0) p.edit().putInt("stats_tiles", next).apply() // one tile always stays
+            }
+        }
+
+        val tick = object : Runnable {
+            override fun run() {
+                if (!statsOn()) SysStats.update(this@MainActivity) // the panel's own timer does this when it is on
+                fill()
+                ui.postDelayed(this, 1000L)
+            }
+        }
+        val dialog = MaterialAlertDialogBuilder(this).setTitle("Load readout")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Done", null).create()
+        dialog.setOnDismissListener { ui.removeCallbacks(tick); refreshUi() }
+        dialog.show()
+        Ui.sheet(dialog)
+        ui.post(tick)
+    }
+
+    private fun setFast(on: Boolean) {
+        cfg.fastMovingObjects = on
+        cfgDirty = true
+        dropHdrForFast()
+        applyLive()
+        refreshUi()
+        toast("Fast Moving Objects ${if (on) "on" else "off"}")
+    }
+
+    /** Asks how many photos a press should save and how far back they may come from. */
+    private fun showFastSheet() {
+        if (!cam.manualSensor) { toast("Fast Moving Objects needs manual exposure on this lens"); return }
+        val p = getSharedPreferences("iris_ui", MODE_PRIVATE)
+        var shots = cam.preShots()
+        var ms = cam.preMs()
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(4), dp(20), dp(12)) }
+        fun full() = LinearLayout.LayoutParams(MATCH, WRAP)
+        box.addView(Ui.sectionLabel(this, "Photos per press"), full())
+        val row = LinearLayout(this)
+        box.addView(row, full())
+        val timeTitle = Ui.sectionLabel(this, "Look back")
+        box.addView(timeTitle, full())
+        val bar = SeekBar(this).apply { max = 5; progress = ms / 100 - 1; Fx.tint(this); contentDescription = "Look back time" }
+        box.addView(bar, full())
+        // a picture of the choice: one dot per photo on the time line that ends at the press
+        val line = object : View(this) {
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            override fun onDraw(c: android.graphics.Canvas) {
+                val pad = dp(10).toFloat()
+                val y = height / 2f
+                val span = width - 2 * pad
+                paint.color = Ui.STROKE
+                c.drawRect(pad, y - dp(1), pad + span, y + dp(1), paint)
+                paint.color = Ui.ACCENT
+                for (i in 1..shots) {
+                    val at = if (shots == 1) 1f else (600 - ms + ms * (i - 0.5f) / shots) / 600f
+                    c.drawCircle(pad + span * at, y, dp(6).toFloat(), paint)
+                }
+            }
+        }
+        box.addView(line, LinearLayout.LayoutParams(MATCH, dp(32)))
+        val summary = Ui.text(this, "", 13f, Ui.TEXT)
+        box.addView(summary, full())
+        val warning = Ui.text(this, "", 13f, 0xFFFFD60A.toInt(), bold = true).apply { setPadding(0, dp(8), 0, 0) }
+        box.addView(warning, full())
+        val choices = listOf(1, 2, 3, 5, 8)
+        val chips = ArrayList<TextView>()
+        fun render() {
+            chips.forEachIndexed { i, v ->
+                val on = choices[i] == shots
+                v.background = Ui.surface(this, if (on) Ui.ACCENT else Ui.TILE, 18f)
+                v.setTextColor(if (on) Ui.ON_ACCENT else Ui.TEXT)
+            }
+            bar.isEnabled = shots > 1
+            bar.alpha = if (shots > 1) 1f else 0.35f
+            timeTitle.text = if (shots > 1) "LOOK BACK · ${ms / 1000f} s" else "LOOK BACK"
+            summary.text = if (shots == 1) "One photo: the sharpest frame from the moment you press."
+                else "$shots photos spread over the ${ms / 1000f} s before your press."
+            warning.visibility = if (shots > 1 && ms > 300) View.VISIBLE else View.GONE
+            warning.text = "High memory use: up to about ${minOf(360, (ms / 33 + 2) * 18)} MB. Other apps may close, and a phone low on memory keeps fewer frames."
+            line.invalidate()
+        }
+        choices.forEach { n ->
+            val v = Ui.text(this, "$n", 16f, Ui.TEXT, bold = true).apply {
+                gravity = Gravity.CENTER
+                minimumHeight = dp(46)
+                setOnClickListener { shots = n; render() }
+                Ui.pressFx(this)
+            }
+            chips.add(v)
+            row.addView(v, LinearLayout.LayoutParams(0, WRAP, 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
+        }
+        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(b: SeekBar?, v: Int, fromUser: Boolean) { ms = (v + 1) * 100; render() }
+            override fun onStartTrackingTouch(b: SeekBar?) {}
+            override fun onStopTrackingTouch(b: SeekBar?) {}
+        })
+        render()
+        val builder = MaterialAlertDialogBuilder(this).setTitle("Fast moving objects")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton(if (cfg.fastMovingObjects) "Apply" else "Turn on") { _, _ ->
+                p.edit().putInt("pre_shots", shots).putInt("pre_ms", ms).apply()
+                if (cfg.fastMovingObjects) { refreshUi(); cam.reconfigure() }
+                else { setFast(true); cam.reconfigure() }
+            }
+            .setNegativeButton("Cancel", null)
+        if (cfg.fastMovingObjects) builder.setNeutralButton("Turn off") { _, _ -> setFast(false) }
+        builder.show().also { Ui.sheet(it) }
+    }
+
     /** TOOLS > Performance: Auto, or a fixed number of worker cores for the heavy work. */
     private fun showPerformanceDialog() {
         val total = Perf.total()
@@ -3804,11 +3969,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 this, tv, eyeOn, cam.lastEye() ?: floatArrayOf(0.5f, 0.4f), sliders,
                 { if (eyeOn) PhotoEyeBlur.amount / 2f else if (cfg.portraitSmart) 1f else bar.progress / 100f },
                 { activityResumed },
-                { pageOpen = false; refresh() },
-                if (eyeOn || video) null else ({
+                percent = if (eyeOn || video) null else ({
                     // same rule as the saved photo: Smart follows the focus distance, Manual uses the slider
                     if (cfg.portraitSmart) cam.previewBlurPercent() else bar.progress.let { if (it == 40) 41 else it }
-                })
+                }),
+                closed = { pageOpen = false; refresh() }
             )
             if (!tv.isAvailable) pageOpen = false
         }
@@ -4604,14 +4769,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         edgeItem(false),
         "Contrast by lens: ${runCatching { cam.cameraLabel(cfg.cameraId) }.getOrDefault(cfg.cameraId)} · ${(cfg.photoContrastByLens[cfg.cameraId] ?: cfg.photoContrast).coerceIn(0, 100)}%" to { showLensContrastPicker() },
         "Fast moving objects: ${if (cfg.fastMovingObjects) "On" else "Off"}" to {
-            if (!cam.manualSensor) {
-                toast("Fast Moving Objects requires manual sensor exposure on this lens")
-            } else {
-                cfg.fastMovingObjects = !cfg.fastMovingObjects
-                cfgDirty = true
-                dropHdrForFast()
-                toast("Fast Moving Objects ${if (cfg.fastMovingObjects) "enabled" else "disabled"}")
-            }
+            showFastSheet()
         },
         "Colours: ${coloursText()}" to { pickColour() },
         "Noise reduction: ${arrayOf("Off", "Standard", "Heavy")[cfg.photoNr.coerceIn(0, 2)]}" to {
@@ -4926,7 +5084,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
         },
         "HDR frames: ${cfg.hdrFrames}" to {
-            choose("HDR frames (Mertens)", listOf("2 frames (-0.8, 0 EV)", "3 frames (-1.9, -0.9, 0 EV)", "4 frames (-2, -1, 0, +1 EV)", "5 frames (-2.8, -1.8, -0.8, 0, +1 EV)")) {
+            choose("HDR frames (Mertens)", listOf("2 frames (-0.8, 0 EV)", "3 frames (-0.9, 0, +0.7 EV)")) {
                 cfg.hdrFrames = it + 2
                 cfgDirty = true
                 store.save("last", cfg)
@@ -5049,9 +5207,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             refreshUi()
         },
         "Load readout (CPU/GPU/RAM): ${if (statsOn()) "On" else "Off"}" to {
-            getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("stats_on", !statsOn()).apply()
-            updateStats()
-            refreshUi()
+            showLoadReadout()
         },
         "Edit layout" to { setEditing(true) },
         "Phone capabilities" to { showCapabilities() },
@@ -5099,6 +5255,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         tTorch.alpha = if (flashBlocked) 0.45f else 1f
         ((tFast.parent as? View)?.takeIf { it !== (tTorch.parent) } ?: tFast).visibility = if (photo) View.VISIBLE else View.GONE
         setActive(tFast, cfg.fastMovingObjects)
+        tFast.text = iconText(R.drawable.ic_fast, if (cfg.fastMovingObjects && cam.preShots() > 1) "×${cam.preShots()}" else "")
         ((tHdr.parent as? View) ?: tHdr).visibility = if (photo) View.VISIBLE else View.GONE
         setActive(tHdr, cfg.photoFormat == 2 && cam.effMode() == 2)
         tHdr.alpha = if (cfg.photoFormat == 2 && cam.effMode() != 2) 0.55f else 1f

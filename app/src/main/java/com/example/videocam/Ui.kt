@@ -170,7 +170,7 @@ object Ui {
             for (i in 0 until minOf(content.childCount, 8)) content.getChildAt(i).apply {
                 alpha = 0f
                 translationY = dp(c, 18).toFloat()
-                animate().alpha(1f).translationY(0f).setStartDelay(i * 35L).setDuration((240 * Themes.speed).toLong()).start()
+                animate().alpha(1f).translationY(0f).setStartDelay(i * 35L).setDuration((180 * Themes.speed).toLong()).start()
             }
         }
         return Frame(root, sub, content, scroll)
@@ -191,7 +191,7 @@ object Ui {
      * Subtle press animation: the control sinks to 94% while a finger is on it and springs back with a tiny overshoot.
      * Uses a state-list animator, so it never touches the control's own click / long-press / drag handling.
      */
-    fun pressFx(v: View, depth: Float = 0.96f) {
+    fun pressFx(v: View, depth: Float = 0.94f) {
         fun anim(scale: Float, ms: Long, ip: android.view.animation.Interpolator) = android.animation.AnimatorSet().apply {
             playTogether(
                 android.animation.ObjectAnimator.ofFloat(v, View.SCALE_X, scale),
@@ -201,8 +201,8 @@ object Ui {
             interpolator = ip
         }
         val sla = android.animation.StateListAnimator()
-        sla.addState(intArrayOf(android.R.attr.state_pressed), anim(depth, 90, android.view.animation.DecelerateInterpolator()))
-        sla.addState(intArrayOf(), anim(1f, 320, android.view.animation.PathInterpolator(0.34f, 1.7f, 0.5f, 1f)))
+        sla.addState(intArrayOf(android.R.attr.state_pressed), anim(depth, 45, android.view.animation.DecelerateInterpolator()))
+        sla.addState(intArrayOf(), anim(1f, 180, android.view.animation.PathInterpolator(0.34f, 1.7f, 0.5f, 1f)))
         v.stateListAnimator = sla
     }
 
@@ -223,7 +223,7 @@ object Ui {
         if (root.alpha < 1f || Themes.speed == 0f) return
         root.alpha = 0f
         root.translationY = root.resources.displayMetrics.density * 8f
-        root.animate().alpha(1f).translationY(0f).setStartDelay(0L).setDuration((240 * Themes.speed).toLong()).withLayer()
+        root.animate().alpha(1f).translationY(0f).setStartDelay(0L).setDuration((180 * Themes.speed).toLong()).withLayer()
             .setInterpolator(android.view.animation.PathInterpolator(0.05f, 0.7f, 0.1f, 1f)).start()
     }
 
@@ -234,7 +234,7 @@ object Ui {
         for (i in 0 until minOf(group.childCount, 10)) group.getChildAt(i).let { v ->
             v.alpha = 0f
             v.translationY = lift
-            v.animate().alpha(1f).translationY(0f).setStartDelay(i * 28L).setDuration((260 * Themes.speed).toLong())
+            v.animate().alpha(1f).translationY(0f).setStartDelay(i * 16L).setDuration((200 * Themes.speed).toLong())
                 .setInterpolator(android.view.animation.PathInterpolator(0.05f, 0.7f, 0.1f, 1f))
                 .withEndAction { v.animate().startDelay = 0L }.start()
         }

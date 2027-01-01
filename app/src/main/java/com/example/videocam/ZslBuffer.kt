@@ -14,7 +14,10 @@ import java.io.ByteArrayOutputStream
  * taken when the finger landed. Frames arrive on [handler]; [take] must be called on that thread too.
  * [onBrightness] gets the average brightness (0..255) of some frames, for the fast-shutter auto exposure.
  */
-class ZslBuffer(val width: Int, val height: Int, private val handler: Handler, private val onBrightness: (Float) -> Unit) {
+class ZslBuffer(
+    val width: Int, val height: Int, private val handler: Handler,
+    private val capacity: Int, private val spacingNs: Long, private val onBrightness: (Float) -> Unit
+) {
     class Frame(val nv21: ByteArray, val width: Int, val height: Int) {
         /** The same pixels turned clockwise by 0, 90, 180 or 270 degrees (no quality loss). */
         fun rotated(degrees: Int): Frame {
@@ -48,9 +51,10 @@ class ZslBuffer(val width: Int, val height: Int, private val handler: Handler, p
         }
     }
 
-    private val reader = ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, 4)
-    private var latest: Image? = null
-    private var previous: Image? = null
+    private val reader = ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, capacity + 2)
+    private val held = ArrayDeque<Image>() // cached frames, oldest first; nothing is done to them until a press
+    private var pinned = 0 // frames handed to a press and not yet copied out
+    private var takenNs = 0L
     private var count = 0
     private var closed = false
 
@@ -59,12 +63,32 @@ class ZslBuffer(val width: Int, val height: Int, private val handler: Handler, p
     init {
         reader.setOnImageAvailableListener({ r ->
             if (closed) return@setOnImageAvailableListener
+            val room = capacity - pinned
+            if (room < 1) return@setOnImageAvailableListener
+            while (held.size >= room + 1) held.removeFirst().close()
             val next = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
-            previous?.close()
-            previous = latest
-            latest = next
-            if (++count % 5 == 0) onBrightness(brightness(next))
+            // keep the cache spread over the whole look-back time; the newest frame is always kept
+            if (held.size >= 2 && held.last().timestamp - held[held.size - 2].timestamp < spacingNs) held.removeLast().close()
+            if (held.size >= room) held.removeFirst().close()
+            held.addLast(next)
+            if (++count % 5 == 0) onBrightness(brightness(next)) // exposure check only: the shutter speed needs it
         }, handler)
+    }
+
+    /** Edge strength over the middle of the picture: higher means less blur. Sparse, so it is cheap on every frame. */
+    private fun sharpness(img: Image): Long {
+        val plane = img.planes[0]
+        val buf = plane.buffer
+        var sum = 0L
+        for (y in height / 5 until height * 4 / 5 step 24) {
+            val row = y * plane.rowStride
+            for (x in width / 5 until width * 4 / 5 step 12) {
+                val a = buf.get(row + x * plane.pixelStride).toInt() and 0xFF
+                val b = buf.get(row + (x + 3) * plane.pixelStride).toInt() and 0xFF
+                sum += kotlin.math.abs(a - b)
+            }
+        }
+        return sum
     }
 
     private fun brightness(img: Image): Float {
@@ -85,9 +109,29 @@ class ZslBuffer(val width: Int, val height: Int, private val handler: Handler, p
         return if (n == 0) 0f else sum.toFloat() / n
     }
 
-    /** Copies the newest frame that started at or before [pressNs] (camera clock), or null if none has arrived. */
-    fun take(pressNs: Long): Frame? {
-        val img = latest?.takeIf { it.timestamp <= pressNs } ?: previous ?: latest ?: return null
+    /**
+     * Picks [count] frames from the [windowNs] before [pressNs], one from each equal slice of that time, taking the
+     * sharpest in each. Each result copies its frame when called (on [handler]'s thread), so only one copy exists at a time.
+     */
+    fun claim(pressNs: Long, count: Int, windowNs: Long): List<() -> Frame?> {
+        val from = pressNs - windowNs - 34_000_000L
+        val near = held.filter { it.timestamp in from..pressNs && it.timestamp > takenNs }
+        val slice = (pressNs - from) / count
+        var picks = (0 until count).mapNotNull { i ->
+            near.filter { minOf((it.timestamp - from) / slice, count - 1L) == i.toLong() }.maxByOrNull { sharpness(it) }
+        }
+        if (picks.isEmpty()) picks = listOfNotNull(held.lastOrNull { it.timestamp <= pressNs } ?: held.lastOrNull())
+        picks.forEach { held.remove(it) }
+        pinned += picks.size
+        picks.lastOrNull()?.let { takenNs = it.timestamp }
+        return picks.map { img ->
+            {
+                if (closed) null else try { copy(img) } finally { img.close(); pinned-- }
+            }
+        }
+    }
+
+    private fun copy(img: Image): Frame {
         val out = ByteArray(width * height * 3 / 2)
         val y = img.planes[0]
         val yBuf = y.buffer.duplicate()
@@ -119,8 +163,7 @@ class ZslBuffer(val width: Int, val height: Int, private val handler: Handler, p
 
     fun close() {
         closed = true
-        latest = null
-        previous = null
+        held.clear()
         reader.close() // also releases the held image
     }
 }

@@ -10,7 +10,7 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.view.View
 
-/** Four live tiles: name, value and a scrolling history graph whose newest point glides to each new reading. */
+/** Up to four live tiles: name, value and a scrolling history graph whose newest point glides to each new reading. */
 class LoadMeter(context: Context) : View(context) {
     class Item(val name: String, val value: String, val unit: String, val level: Float, val colour: Int)
 
@@ -42,6 +42,17 @@ class LoadMeter(context: Context) : View(context) {
     private val fill = Path()
     private val shaders = HashMap<Int, Shader>()
 
+    private var tiles = 15 // bit per tile: CPU, GPU, RAM, TEMP
+    private var graphs = true
+
+    /** Which tiles are drawn, and whether they carry their history graph. */
+    fun show(tiles: Int, graphs: Boolean) {
+        this.tiles = tiles
+        this.graphs = graphs
+        requestLayout()
+        invalidate()
+    }
+
     fun set(next: List<Item>) {
         anim.cancel()
         val first = items.isEmpty()
@@ -56,20 +67,23 @@ class LoadMeter(context: Context) : View(context) {
         anim.start()
     }
 
-    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension((4 * 47 * d + 6 * d).toInt(), (46 * d).toInt())
+    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension((Integer.bitCount(tiles) * 47 * d + 6 * d).toInt(), ((if (graphs) 46 else 33) * d).toInt())
 
     override fun onDraw(c: Canvas) {
         val r = 13 * d
         c.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, back)
         c.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, rim)
+        var slot = 0
         items.forEachIndexed { i, m ->
-            if (i >= history.size) return@forEachIndexed
-            val x = 4 * d + i * 47 * d
+            if (i >= history.size || tiles and (1 shl i) == 0) return@forEachIndexed
+            val x = 4 * d + slot++ * 47 * d
             val right = x + 44 * d
             c.drawRoundRect(x, 3 * d, right, height - 3 * d, 9 * d, 9 * d, tile)
             c.drawText(m.name, x + 4 * d, 12 * d, name)
             c.drawText(m.value, x + 4 * d, 25 * d, number)
             c.drawText(m.unit, x + 4 * d + number.measureText(m.value) + d, 25 * d, unit)
+
+            if (!graphs) return@forEachIndexed
 
             // history: oldest on the left; the whole line scrolls one step per reading
             val left = x + 3 * d

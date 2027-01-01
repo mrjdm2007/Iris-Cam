@@ -182,10 +182,8 @@ class CameraController(
     private class ScenePlan(val expNs: Long, val iso: Int, val frames: Int)
 
     companion object {
-        /** 3- and 4-frame bracket EVs. The 2-frame bracket is fixed (see hdrEvs). The 0 EV frame is the reference. */
-        private val HDR_EV3 = doubleArrayOf(-1.9, -0.9, 0.0)
-        private val HDR_EV4 = doubleArrayOf(-2.0, -1.0, 0.0, 1.0)
-        private val HDR_EV5 = doubleArrayOf(-2.8, -1.8, -0.8, 0.0, 1.0)
+        /** 3-frame bracket EVs. The 2-frame bracket is fixed (see hdrEvs). The 0 EV frame is the reference. */
+        private val HDR_EV3 = doubleArrayOf(-0.9, 0.0, 0.7)
         /** Largest gain-map boost: at least one stop, more if the bracket reaches further. */
         private fun hdrGainRange(ev: DoubleArray): Float = maxOf(2.0, Math.pow(2.0, ev.maxOrNull() ?: 0.0)).toFloat()
         const val SPLIT_BYTES = 3_900_000_000L
@@ -1383,9 +1381,11 @@ class CameraController(
         } catch (_: Exception) {
         }
         reader = null
+        val waiting = preQueue.isNotEmpty()
+        dropPreFrames()
         zsl?.let { old -> zsl = null; cbHandler.post { old.close() } }
         synchronized(lock) {
-            val dropped = shot != null
+            val dropped = shot != null || waiting
             try {
                 shot?.image?.close()
             } catch (_: Exception) {
@@ -2657,7 +2657,41 @@ class CameraController(
         val size = zslSize()
         val light = (liveIso.takeIf { it > 0 } ?: 400).toDouble() * (liveExpNs.takeIf { it > 0L } ?: 8_000_000L)
         setZslExposure(light)
-        return ZslBuffer(size.width, size.height, cbHandler) { meterZsl(it) }
+        // the cache is sized from free memory, so a long look-back on a small phone keeps fewer frames instead of failing
+        val info = android.app.ActivityManager.MemoryInfo()
+        (tv.context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(info)
+        val frameBytes = size.width.toLong() * size.height * 3 / 2
+        val budget = if (info.lowMemory) 0L else min(info.availMem / 5, 360L shl 20)
+        val windowNs = preMs() * 1_000_000L
+        val wanted = if (preShots() == 1) 3 else (preMs() / 33 + 2)
+        val capacity = min(wanted.toLong(), budget / frameBytes).toInt().coerceAtLeast(3)
+        val spacing = if (preShots() == 1) 0L else windowNs / (capacity - 1)
+        return ZslBuffer(size.width, size.height, cbHandler, capacity, spacing) { meterZsl(it) }
+    }
+
+    private fun prePrefs() = tv.context.getSharedPreferences("iris_ui", Context.MODE_PRIVATE)
+    fun preShots(): Int = prePrefs().getInt("pre_shots", 1).coerceIn(1, 8)
+    fun preMs(): Int = prePrefs().getInt("pre_ms", 300).coerceIn(100, 600)
+
+    /** Frames of the last press still waiting to be saved, one after another. */
+    private val preQueue = java.util.concurrent.ConcurrentLinkedQueue<() -> ZslBuffer.Frame?>()
+
+    private fun savePreFrame(allowHighIso: Boolean) {
+        val next = preQueue.poll() ?: return finishBusy()
+        cbHandler.post {
+            val frame = runCatching { next() }.getOrNull()
+            handler.post {
+                if (frame == null) {
+                    ui.onMessage("No frame yet: press again")
+                    finishBusy()
+                } else doCapture(allowHighIso, frame)
+            }
+        }
+    }
+
+    private fun dropPreFrames() {
+        if (preQueue.isEmpty()) return
+        cbHandler.post { while (true) { val next = preQueue.poll() ?: break; runCatching { next() } } }
     }
 
     /**
@@ -3018,13 +3052,16 @@ class CameraController(
             // frame timestamps use the realtime clock on some phones and the uptime clock on others
             val realtime = chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) == CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
             val pressNs = if (realtime) SystemClock.elapsedRealtimeNanos() else System.nanoTime()
+            val shots = min(preShots(), (queueLimit - jobCount.get()).coerceAtLeast(1))
+            val windowNs = if (shots == 1) 86_000_000L else preMs() * 1_000_000L // one photo: sharpest of the last 120 ms
             cbHandler.post {
-                val frame = runCatching { buffer.take(pressNs) }.getOrNull()
+                val claimed = runCatching { buffer.claim(pressNs, shots, windowNs) }.getOrDefault(emptyList())
                 handler.post {
-                    if (frame == null) {
+                    preQueue.addAll(claimed)
+                    if (claimed.isEmpty()) {
                         ui.onMessage("No frame yet: press again")
                         finishBusy()
-                    } else doCapture(allowHighIso, frame)
+                    } else savePreFrame(allowHighIso)
                 }
             }
             return
@@ -3182,6 +3219,7 @@ class CameraController(
     @Volatile private var pendingCutout: CutoutCache.Cutout? = null
 
     private fun finishBusy() {
+        dropPreFrames()
         busy = false
         handler.post { releaseFlashFocus() }
         handler.post { ui.onBusy(false) }
@@ -3200,17 +3238,12 @@ class CameraController(
         return ScenePlan(per, iso, n)
     }
 
-    /** HDR bracket of 2 to 5 frames (see HDR_EV3 / 4 / 5). */
+    /** HDR bracket of 2 or 3 frames (see HDR_EV3). */
     private class HdrPlan(val exp: LongArray, val iso: IntArray, val ev: DoubleArray)
 
 
     /** Two frames are always -0.8 EV and 0 EV. */
-    private fun hdrEvs(): DoubleArray = when (cfg.hdrFrames.coerceIn(2, 5)) {
-        3 -> HDR_EV3
-        4 -> HDR_EV4
-        5 -> HDR_EV5
-        else -> doubleArrayOf(-0.8, 0.0)
-    }
+    private fun hdrEvs(): DoubleArray = if (cfg.hdrFrames >= 3) HDR_EV3 else doubleArrayOf(-0.8, 0.0)
 
     private fun hdrPlan(allowHighIso: Boolean, flash: Boolean = false): HdrPlan? {
         val er = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return null
@@ -3609,8 +3642,11 @@ class CameraController(
         }
         // the picture is in memory: the shutter is free again while it is processed
         if (sh.format == ImageFormat.RAW_SENSOR) rawJobs.incrementAndGet()
-        busy = false
-        handler.post { ui.onBusy(false) }
+        if (sh.fromBuffer && preQueue.isNotEmpty()) handler.post { savePreFrame(false) } // shutter stays busy until all are handed over
+        else {
+            busy = false
+            handler.post { ui.onBusy(false) }
+        }
         sh.id = jobIds.incrementAndGet()
         prog(sh, 0)
         jobCount.incrementAndGet()

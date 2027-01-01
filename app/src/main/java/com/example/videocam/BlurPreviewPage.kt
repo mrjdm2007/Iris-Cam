@@ -11,6 +11,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
+import android.widget.TextView
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
@@ -36,9 +37,11 @@ object BlurPreviewPage {
      */
     fun show(
         a: MainActivity, tv: TextureView, eyeMode: Boolean, eyeStart: FloatArray, sliders: List<Slider>,
-        strength: () -> Float, alive: () -> Boolean, closed: () -> Unit,
+        strength: () -> Float, alive: () -> Boolean,
         /** Photo background blur: the percent the saved picture would use now. The preview then runs the photo's own blur. */
-        percent: (() -> Int)? = null
+        percent: (() -> Int)? = null,
+        /** Keep this the last parameter, so a trailing lambda at a call is always this one. */
+        closed: () -> Unit
     ) {
         if (!tv.isAvailable || tv.width <= 0 || tv.height <= 0) return
         fun dp(v: Int) = Ui.dp(a, v)
@@ -82,7 +85,7 @@ object BlurPreviewPage {
             background = Ui.surface(a, Ui.TILE, 20f, Ui.STROKE)
             clipToOutline = true
         }
-        val picture = ImageView(a).apply { scaleType = ImageView.ScaleType.FIT_XY }
+        val picture = ImageView(a).apply { scaleType = ImageView.ScaleType.FIT_XY; alpha = 0f }
         frame.addView(picture, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
         val note = Ui.text(a, "● Green = blurred", 12f, 0xFF5CFF7A.toInt(), bold = true).apply {
             setPadding(dp(12), dp(6), dp(12), dp(6))
@@ -110,7 +113,10 @@ object BlurPreviewPage {
                 stage.post { frame.layoutParams = lp }
             }
         }
+        val views = LinearLayout(a).apply { setPadding(dp(4), dp(4), dp(4), dp(4)); background = Ui.surface(a, Ui.CARD, 18f, Ui.STROKE) }
         page.addView(stage, LinearLayout.LayoutParams(Ui.MATCH, 0, 1f).apply { setMargins(dp(12), 0, dp(12), 0) })
+
+        if (percent != null) page.addView(views, full(10).apply { setMargins(dp(12), dp(10), dp(12), 0) })
 
         // controls
         val panel = LinearLayout(a).apply {
@@ -141,6 +147,23 @@ object BlurPreviewPage {
                 })
             }
             panel.addView(bar, full(2))
+            if (s.title == "Amount" || s.title == "Intensity") {
+                val presets = LinearLayout(a)
+                listOf("Soft" to 1, "Medium" to 2, "Strong" to 3).forEach { (name, quarter) ->
+                    presets.addView(Ui.text(a, name, 13f, Ui.TEXT, bold = true).apply {
+                        gravity = Gravity.CENTER
+                        minimumHeight = dp(40)
+                        background = Ui.surface(a, Ui.TILE, 20f, Ui.STROKE)
+                        setOnClickListener {
+                            performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                            bar.setProgress(s.max * quarter / 4, true)
+                            s.set(s.max * quarter / 4)
+                        }
+                        Ui.pressFx(this)
+                    }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f).apply { setMargins(dp(4), 0, dp(4), 0) })
+                }
+                panel.addView(presets, full(4))
+            }
             if (s.title == "Transition") {
                 val ends = LinearLayout(a)
                 ends.addView(Ui.text(a, "Crisp", 11f, Ui.MUTED), LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
@@ -205,7 +228,26 @@ object BlurPreviewPage {
         val whole = android.graphics.Rect(0, 0, smallW, smallH)
 
         val marks = AtomicBoolean(true)
-        note.setOnClickListener { marks.set(!marks.get()) }
+        val choices = ArrayList<TextView>()
+        fun select(area: Boolean) {
+            marks.set(area)
+            choices.forEachIndexed { i, v ->
+                val on = (i == 0) == area
+                v.background = Ui.surface(a, if (on) Ui.ACCENT else 0, 14f)
+                v.setTextColor(if (on) Ui.ON_ACCENT else Ui.TEXT)
+            }
+        }
+        listOf("Show blurred area", "Final photo").forEachIndexed { i, name ->
+            val v = Ui.text(a, name, 13f, Ui.TEXT, bold = true).apply {
+                gravity = Gravity.CENTER
+                minimumHeight = dp(40)
+                setOnClickListener { select(i == 0) }
+                Ui.pressFx(this)
+            }
+            choices.add(v)
+            views.addView(v, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+        }
+        select(true)
         var usedPercent = -1
 
         /** Draws exactly what the photo code would do to this frame, with the blurred part tinted. False = not available yet. */
@@ -290,11 +332,11 @@ object BlurPreviewPage {
             override fun run() {
                 if (!open) return
                 if (!alive()) { dlg.dismiss(); return }
-                ui.postDelayed(this, 80L)
+                ui.postDelayed(this, 50L)
                 if (painting.get() || !tv.isAvailable) return
                 runCatching { PreviewGrab.fill(tv, input) }.onFailure { return }
                 val now = android.os.SystemClock.elapsedRealtime()
-                if (now - foundAt >= (if (eyeMode) 150L else 500L) && finding.compareAndSet(false, true)) {
+                if (now - foundAt >= (if (eyeMode) 150L else 300L) && finding.compareAndSet(false, true)) {
                     foundAt = now
                     shrink.drawBitmap(input, null, whole, smooth) // same picture object every time; free because no search is running
                     finder.execute {
@@ -310,11 +352,12 @@ object BlurPreviewPage {
                     ui.post {
                         if (open && ok) {
                             picture.setImageBitmap(out)
+                            if (picture.alpha == 0f) picture.animate().alpha(1f).setDuration(180).start()
                             picture.invalidate()
                             note.text = when {
                                 !eyeMode && subject.get() == null -> "● Looking for the subject…"
                                 percent != null && usedPercent == 0 -> "● No blur right now: no face, or the subject is too far"
-                                percent != null -> "● Real blur $usedPercent% · tap to ${if (marks.get()) "hide" else "show"} green"
+                                percent != null -> if (marks.get()) "● Green = blurred · $usedPercent%" else "Final photo · blur $usedPercent%"
                                 else -> "● Green = blurred"
                             }
                         }
@@ -337,6 +380,7 @@ object BlurPreviewPage {
         }
         dlg.show()
         Ui.track(dlg)
+        Ui.enter(page)
         ui.post(tick)
     }
 }
