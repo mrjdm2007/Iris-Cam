@@ -256,15 +256,21 @@ object CineLut {
         return Data(N, f)
     }
 
-    private val cache = HashMap<Int, Data>()
+    // Safe to read from any thread without a lock: building one look must not make the screen wait for another.
+    private val cache = java.util.concurrent.ConcurrentHashMap<Int, Data>()
+    private val customLock = Any()
 
     @Volatile
     var customDir: File? = null
-    private var custom: Data? = null
-    private var customLoaded = false
+    @Volatile private var custom: Data? = null
+    @Volatile private var customLoaded = false
 
-    @Synchronized
-    fun has(id: Int): Boolean = get(id) != null
+    /** Whether a look has a LUT. Answers at once (no building, no file parsing), so menus can call it freely. */
+    fun has(id: Int): Boolean {
+        if (id != CUSTOM_ID) return isBuiltin(id) || ColourProfiles.isColour(id)
+        if (customLoaded) return custom != null
+        return customDir?.let { File(it, CUSTOM_FILE).exists() } == true
+    }
 
     /** True for the three built-in cinema looks (they are designed to be applied to flat video). */
     fun isBuiltin(id: Int): Boolean = params.containsKey(id) || film.containsKey(id) || id == IR_COLOUR || id == IR_MONO
@@ -273,17 +279,18 @@ object CineLut {
      * [flat] = the incoming picture was recorded with the flat tone curve, so the LUT starts by undoing it.
      * Only the built-in looks have a flat variant; an imported .cube is used as is.
      */
-    @Synchronized
     fun get(id: Int, flat: Boolean = false): Data? {
         if (id == CUSTOM_ID) {
             val dir = customDir ?: return custom
-            if (!customLoaded) {
-                customLoaded = true
-                custom = try {
-                    val f = File(dir, CUSTOM_FILE)
-                    if (f.exists()) parseCube(f.readText()) else null
-                } catch (_: Throwable) {
-                    null
+            if (!customLoaded) synchronized(customLock) {
+                if (!customLoaded) {
+                    custom = try {
+                        val f = File(dir, CUSTOM_FILE)
+                        if (f.exists()) parseCube(f.readText()) else null
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    customLoaded = true
                 }
             }
             return custom
@@ -297,14 +304,15 @@ object CineLut {
     }
 
     /** Parse, resample to at most 33 points per side, and keep an imported .cube as the custom look. */
-    @Synchronized
     fun importCube(text: String): Boolean {
         val d = parseCube(text) ?: return false
         val dir = customDir ?: return false
         return try {
-            File(dir, CUSTOM_FILE).writeText(text)
-            custom = d
-            customLoaded = true
+            synchronized(customLock) {
+                File(dir, CUSTOM_FILE).writeText(text)
+                custom = d
+                customLoaded = true
+            }
             true
         } catch (_: Throwable) {
             false

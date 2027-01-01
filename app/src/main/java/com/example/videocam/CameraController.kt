@@ -113,9 +113,9 @@ class CameraController(
         val lens: String,
         val format: Int,
         val chars: CameraCharacteristics,
-        val rotDeg: Int,
+        var rotDeg: Int,
         val quality: Int,
-        val expected: Int,
+        var expected: Int,
         val bw: Boolean,
         val photoLook: Int,
         val hdr: Boolean,
@@ -171,13 +171,21 @@ class CameraController(
         var cutout: CutoutCache.Cutout? = null
         var eye: FloatArray? = null
         var eyeWanted = false
+        /** Settings as they were when the shutter was pressed: a photo waiting in the queue must not see later changes. */
+        var scene = 0
+        var photoNr = 1
+        var sensorOutput = false
+        var gainMap = false
+        var nameMode = ""
     }
 
     private class ScenePlan(val expNs: Long, val iso: Int, val frames: Int)
 
     companion object {
-        /** 3-frame bracket EVs. The 2-frame bracket is fixed (see hdrEvs). The 0 EV frame is the reference. */
-        private val HDR_EV3 = doubleArrayOf(-0.8, 0.0, 0.6)
+        /** 3- and 4-frame bracket EVs. The 2-frame bracket is fixed (see hdrEvs). The 0 EV frame is the reference. */
+        private val HDR_EV3 = doubleArrayOf(-1.9, -0.9, 0.0)
+        private val HDR_EV4 = doubleArrayOf(-2.0, -1.0, 0.0, 1.0)
+        private val HDR_EV5 = doubleArrayOf(-2.8, -1.8, -0.8, 0.0, 1.0)
         /** Largest gain-map boost: at least one stop, more if the bracket reaches further. */
         private fun hdrGainRange(ev: DoubleArray): Float = maxOf(2.0, Math.pow(2.0, ev.maxOrNull() ?: 0.0)).toFloat()
         const val SPLIT_BYTES = 3_900_000_000L
@@ -322,7 +330,8 @@ class CameraController(
         if (jobCount.get() == 0 && !busy && !recording) {
             ZeroDce.release() // the shadow model (GPU memory); it loads again with the next photo
             PhotoGpuProcessor.releaseGl()
-            Runtime.getRuntime().gc() // lets the freed full-size pictures leave the process
+            // lets the freed full-size pictures leave the process; off the main thread so the preview never hitches
+            Thread { Runtime.getRuntime().gc() }.apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
         }
     }
 
@@ -910,12 +919,19 @@ class CameraController(
                     if (mine == openGen) openingAt = 0L
                     cd.close()
                     if (device === cd) device = null
+                    if (recording) stopRecording { } // keep what was filmed; the camera comes back with the next open
                 }
 
                 override fun onError(cd: CameraDevice, error: Int) {
                     cd.close()
                     if (device === cd) device = null
-                    if (mine == openGen) { openingAt = 0L; dropPending(); ui.onMessage("Camera error $error, restarting"); retryOpen() }
+                    if (mine == openGen) {
+                        openingAt = 0L
+                        dropPending()
+                        ui.onMessage("Camera error $error, restarting")
+                        // stop and save the clip first: retrying would otherwise release and delete it
+                        if (recording) stopRecording { retryOpen() } else retryOpen()
+                    }
                 }
             }
             cameraExec.execute {
@@ -1075,17 +1091,17 @@ class CameraController(
                 firstOutput = { newOutput().also { out = it }.pfd.fileDescriptor },
                 nextOutput = {
                     try {
-                        val n = newOutput(); nextOut = n; n.pfd.fileDescriptor
+                        val n = newOutput(); synchronized(outLock) { nextOut = n }; n.pfd.fileDescriptor
                     } catch (e: Exception) {
                         handler.post { ui.onMessage("Auto-split failed: ${e.message}") }
                         null
                     }
                 },
                 onSplit = {
+                    // swap at once on the encoder thread (a stop right now must see the new file); finish the old one later
+                    val done = synchronized(outLock) { val d = out; out = nextOut; nextOut = null; d }
                     handler.post {
-                        out?.let { finalizeOutput(it) }
-                        out = nextOut
-                        nextOut = null
+                        done?.let { finalizeOutput(it) }
                         ui.onMessage("Auto-split: new file started")
                     }
                 },
@@ -1097,6 +1113,7 @@ class CameraController(
                 },
                 tenBit = recTenBit
             )
+            gl.onAudioLost = { msg -> handler.post { ui.onMessage(msg) } }
             gl.prepare()
             rec = gl
             recorder = gl
@@ -1314,14 +1331,15 @@ class CameraController(
     }
 
     private fun releaseRecorder() {
+        if (recording) { // a clip is still being written: stop and save it instead of deleting it
+            stopRecordingBlocking()
+            return
+        }
         recorder?.let {
-            try {
-                it.reset()
-            } catch (_: Exception) {
-            }
-            try {
-                it.release()
-            } catch (_: Exception) {
+            // stopping the encoders and the microphone takes a moment: keep that off the main thread
+            releaseExec.execute {
+                try { it.reset() } catch (_: Exception) { }
+                try { it.release() } catch (_: Exception) { }
             }
         }
         recorder = null
@@ -1330,10 +1348,9 @@ class CameraController(
         crop = null
         gyroStab?.stop()
         gyroStab = null
-        out?.let { discardOutput(it) }
-        nextOut?.let { discardOutput(it) }
-        out = null
-        nextOut = null
+        val (o, n) = synchronized(outLock) { val a = out; val b = nextOut; out = null; nextOut = null; a to b }
+        o?.let { discardOutput(it) }
+        n?.let { discardOutput(it) }
     }
 
     private fun closeSession() {
@@ -1368,11 +1385,17 @@ class CameraController(
         reader = null
         zsl?.let { old -> zsl = null; cbHandler.post { old.close() } }
         synchronized(lock) {
+            val dropped = shot != null
             try {
                 shot?.image?.close()
             } catch (_: Exception) {
             }
             shot = null
+            // the pending picture is gone, so the shutter and lens switching must not wait for it
+            if (dropped) {
+                busy = false
+                handler.post { releaseFlashFocus(); ui.onBusy(false) }
+            }
         }
     }
 
@@ -2146,6 +2169,9 @@ class CameraController(
      * Portrait photo blur in percent for the shot being taken: the same focus-slider / lens / face-count rules as video,
      * but scaled to 30..100% instead of 0..12% (the video value 0 stays 0 = no blur outside the 50-85% range).
      */
+    /** What the next portrait photo would use (0 = no blur), for the blur preview page. */
+    fun previewBlurPercent(): Int = photoPortraitBlurPercent()
+
     private fun photoPortraitBlurPercent(): Int {
         if (!portraitGateOpen() || subjectTooFar()) return 0
         // Manual: the fixed amount from the dialog (41 instead of 40, which the blur code reads as its "auto" marker).
@@ -2643,9 +2669,12 @@ class CameraController(
         val top = min(maxIso, isoRange.upper).coerceAtLeast(isoRange.lower)
         val working = 800.coerceIn(isoRange.lower, top)
         val slowest = 4_000_000L.coerceIn(er.lower, er.upper)
-        val wanted = (light / working).toLong().coerceIn(er.lower, slowest)
-        val iso = (light / wanted).roundToInt().coerceIn(isoRange.lower, top)
-        return iso to (light / iso).toLong().coerceIn(er.lower, slowest)
+        // 1/2000 s freezes fast movement. With light to spare, lower the ISO first (much cleaner) before going shorter.
+        val quick = 500_000L.coerceIn(er.lower, slowest)
+        val base = (light / quick).roundToInt().coerceIn(isoRange.lower, working)
+        val exp = (light / base).toLong().coerceIn(er.lower, slowest)
+        val iso = (light / exp).roundToInt().coerceIn(isoRange.lower, top)
+        return iso to exp
     }
 
     private fun setZslExposure(light: Double) {
@@ -2792,6 +2821,8 @@ class CameraController(
                 when {
                     forceStrobe -> CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH
                     flash && cfg.flashMode == 2 -> CameraMetadata.CONTROL_AE_MODE_ON_AUTO_FLASH
+                    // preview with flash on AUTO: lets the camera report FLASH_REQUIRED; no flash fires from a preview request
+                    !capture && flashAvail && cfg.flashMode == 2 && cfg.mode == 1 && !cfg.fastMovingObjects && cfg.photoExposureMode == 0 -> CameraMetadata.CONTROL_AE_MODE_ON_AUTO_FLASH
                     else -> CameraMetadata.CONTROL_AE_MODE_ON
                 }
             )
@@ -2871,7 +2902,9 @@ class CameraController(
 
     private fun applyTorch(b: CaptureRequest.Builder) {
         b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_TORCH)
-        if (flashPercent() < 100) flashStrength()?.let { (k, max) -> runCatching { b.set(k, (max * flashPercent() / 100).coerceIn(1, max)) } }
+        if (flashPercent() < 100) dimTorchKey()?.let { (k, dim) -> // the torch has its own range (dim = 18% of it)
+            runCatching { b.set(k, (dim / 0.18f * flashPercent() / 100f).roundToInt().coerceAtLeast(1)) }
+        }
     }
 
     /**
@@ -2900,6 +2933,13 @@ class CameraController(
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, zslExpNs)
             b.set(CaptureRequest.SENSOR_SENSITIVITY, zslIso)
+        }
+        // The saved picture comes from this stream: ask for the still-grade processing made for buffered frames.
+        if (zsl != null && !(cfg.sensorOutput && cfg.sensorDisableNr) && cfg.photoNr > 0) {
+            pick(b, CaptureRequest.NOISE_REDUCTION_MODE, CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
+                listOf(CameraMetadata.NOISE_REDUCTION_MODE_ZERO_SHUTTER_LAG, CameraMetadata.NOISE_REDUCTION_MODE_FAST))
+            pick(b, CaptureRequest.EDGE_MODE, CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES,
+                listOf(CameraMetadata.EDGE_MODE_ZERO_SHUTTER_LAG, CameraMetadata.EDGE_MODE_FAST))
         }
         return b
     }
@@ -2971,8 +3011,8 @@ class CameraController(
         busy = true
         ui.onBusy(true)
         handler.postDelayed({ if (!busy) ui.onBusy(false) }, if (lastCooldownMs > 0L) lastCooldownMs else 250L)
-        val useFlash = !cfg.fastMovingObjects && flashAvail && cfg.flashMode != 0 && cfg.photoExposureMode == 0 && cfg.scene == 0 && effMode() != 2 &&
-            (cfg.flashMode == 1 || liveIso >= 400 || liveExpNs > 25_000_000L) // AUTO: only when the scene is dark enough to need it
+        val useFlash = !cfg.fastMovingObjects && flashAvail && cfg.flashMode != 0 && cfg.photoExposureMode == 0 && cfg.scene == 0 &&
+            (cfg.flashMode == 1 || sceneNeedsFlash()) // AUTO: only when the scene is dark enough to need it
         val buffer = zsl
         if (!useFlash && buffer != null && zslReady) { // a buffered frame can never contain the flash
             // frame timestamps use the realtime clock on some phones and the uptime clock on others
@@ -2992,6 +3032,18 @@ class CameraController(
         if (useFlash) runFlashSequence(allowHighIso) else doCapture(allowHighIso)
     }
 
+    /**
+     * Flash AUTO: is the scene dark? The camera's own judgement (AE says the flash is required) counts first; the metered
+     * exposure backs it up: a high ISO, a slow shutter, or a high ISO x shutter product (about ISO 400 at 1/50 s and darker).
+     */
+    private fun sceneNeedsFlash(): Boolean {
+        if (aeStateNow == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED) return true
+        val iso = liveIso
+        val exp = liveExpNs
+        if (iso <= 0 && exp <= 0L) return false
+        return iso >= 320 || exp > 20_000_000L || iso * (exp / 1e9) >= 8.0
+    }
+
     // ---------- two-stage flash ----------
     @Volatile private var flashPreLight = false
     @Volatile private var flashRestoreFocus = false
@@ -3003,9 +3055,12 @@ class CameraController(
 
     /** The request key and top level for the strength of a single flash, if this phone offers it. */
     @Suppress("UNCHECKED_CAST")
+    /** True when this phone lets an app change the brightness of the flash pulse (Android 15+ and the camera's support). */
+    val flashBrightnessAdjustable: Boolean get() = flashStrength() != null && manualSensor
+
     private fun flashStrength(): Pair<CaptureRequest.Key<Int>, Int>? = runCatching {
         val key = chars.availableCaptureRequestKeys.firstOrNull { it.name == "android.flash.strengthLevel" } as? CaptureRequest.Key<Int>
-        val max = listOf("android.flash.singleStrengthMaxLevel", "android.flash.info.strengthMaximumLevel").firstNotNullOfOrNull { n ->
+        val max = listOf("android.flash.singleStrengthMaxLevel").firstNotNullOfOrNull { n -> // the pulse's own range, not the torch's
             (chars.keys.firstOrNull { it.name == n } as? CameraCharacteristics.Key<Int>)?.let { chars.get(it) }?.takeIf { it > 1 }
         }
         if (key != null && max != null) key to max else null
@@ -3063,23 +3118,9 @@ class CameraController(
                     }
                     // 3. the light goes to full power and stays on, so there is no flash pulse to mistime
                     ui.onStateChanged()
-                    if (flashPercent() >= 100 || flashStrength() == null) {
-                        // 100%: the torch is far weaker than the real flash pulse, so fire the metered strobe
-                        fireStrobe(s, allowHighIso)
-                        return
-                    }
-                    flashFull = true
-                    updateRepeating()
-                    handler.postDelayed({
-                        flashShot = meterUnderFullLight()
-                        doCapture(allowHighIso)
-                        flashShot = null
-                        handler.postDelayed({
-                            flashPreLight = false
-                            flashFull = false
-                            updateRepeating()
-                        }, 250L)
-                    }, 320L) // time for the metering to settle under the bright light
+                    // Always the real flash pulse. A lower brightness setting is applied to the pulse itself with a fixed
+                    // exposure (see applyPhotoControls), so the picture really gets less flash light.
+                    fireStrobe(s, allowHighIso)
                 }
             }
             handler.postDelayed(poll, 150L)
@@ -3159,14 +3200,19 @@ class CameraController(
         return ScenePlan(per, iso, n)
     }
 
-    /** HDR bracket of 2 or 3 frames (see HDR_EV). */
+    /** HDR bracket of 2 to 5 frames (see HDR_EV3 / 4 / 5). */
     private class HdrPlan(val exp: LongArray, val iso: IntArray, val ev: DoubleArray)
 
 
     /** Two frames are always -0.8 EV and 0 EV. */
-    private fun hdrEvs(): DoubleArray = if (cfg.hdrFrames.coerceIn(2, 3) == 3) HDR_EV3 else doubleArrayOf(-0.8, 0.0)
+    private fun hdrEvs(): DoubleArray = when (cfg.hdrFrames.coerceIn(2, 5)) {
+        3 -> HDR_EV3
+        4 -> HDR_EV4
+        5 -> HDR_EV5
+        else -> doubleArrayOf(-0.8, 0.0)
+    }
 
-    private fun hdrPlan(allowHighIso: Boolean): HdrPlan? {
+    private fun hdrPlan(allowHighIso: Boolean, flash: Boolean = false): HdrPlan? {
         val er = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return null
         if (!manualSensor) return null
         var e0: Long
@@ -3177,6 +3223,12 @@ class CameraController(
         } else {
             e0 = liveExpNs
             s0 = liveIso
+        }
+        if (flash && !photoManualExposure()) {
+            // The flash lights the subject: meter the middle frame for flash-lit exposure (short shutter, low ISO),
+            // not for the dark room the preview sees. The other frames bracket around it.
+            e0 = 16_600_000L
+            s0 = maxOf(isoRange.lower, 100)
         }
         if (e0 <= 0L || s0 <= 0) return null
         e0 = e0.coerceIn(er.lower, er.upper)
@@ -3325,7 +3377,8 @@ class CameraController(
                 finishBusy()
                 return
             }
-            val bracket = if (effMode() == 2) hdrPlan(allowHighIso) else null
+            val flashHdr = effMode() == 2 && flashArm
+            val bracket = if (effMode() == 2) hdrPlan(allowHighIso, flashHdr) else null
             if (effMode() == 2 && bracket == null) {
                 handler.post { ui.onMessage("Not enough exposure range for HDR here, saving a normal JPEG") }
             }
@@ -3352,6 +3405,11 @@ class CameraController(
                 }
                 if (bracket != null) {
                     setHdrManual(b, bracket.exp[i], bracket.iso[i])
+                    if (flashHdr) {
+                        // every bracket frame carries its own flash pulse, fired by the camera with that frame's exposure
+                        b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_SINGLE)
+                        if (flashPercent() < 100) flashStrength()?.let { (k, max) -> runCatching { b.set(k, (max * flashPercent() / 100).coerceIn(1, max)) } }
+                    }
                 } else if (plan != null) {
                     b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
                     b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, plan.expNs)
@@ -3394,6 +3452,11 @@ class CameraController(
             )
             if (modnetPhoto() && sh.autoPortraitConfirmed && sh.portraitBlurPercent > 0) ModNetMatte.preload() // compile while the shot is taken
             sh.denoiseMode = cfg.denoiseMode
+            sh.scene = cfg.scene
+            sh.photoNr = cfg.photoNr.coerceIn(0, 2)
+            sh.sensorOutput = cfg.sensorOutput
+            sh.gainMap = gainMapOn
+            sh.nameMode = SmartName.mode(cfg)
             val raw = fmt == ImageFormat.RAW_SENSOR
             sh.tenBit = raw && tenBit
             // tone-profile and HDR shots come from the phone's sRGB JPEGs, so only RAW developed shots are P3
@@ -3436,7 +3499,10 @@ class CameraController(
                 sh.fromBuffer = true
                 sh.iso = if (photoManualExposure()) cfg.iso else zslIso
                 zslEncoder.execute {
-                    val bytes = runCatching { buffered.jpeg(quality) }.getOrNull()
+                    // turn the raw frame upright BEFORE encoding, so the picture is compressed only once
+                    val turn = if (!needsPixelWork(sh) && !wantsGainMap(sh)) ((sh.rotDeg % 360) + 360) % 360 else 0
+                    val bytes = runCatching { buffered.rotated(turn).jpeg(maxOf(quality, 95)) }.getOrNull()
+                    if (bytes != null && turn != 0) sh.rotDeg = 0
                     synchronized(lock) {
                         val res = lastResult
                         if (bytes == null || res == null || shot !== sh) {
@@ -3477,6 +3543,14 @@ class CameraController(
 
         override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, f: CaptureFailure) {
             synchronized(lock) {
+                val sh = shot
+                // Night / Astro burst: one lost frame only shortens the sum; keep the frames that did arrive
+                if (sh != null && !sh.started && sh.expected > 1 && !sh.hdr && sh.format != ImageFormat.RAW_SENSOR) {
+                    sh.expected--
+                    handler.post { ui.onMessage("A frame was lost; saving the rest") }
+                    maybeProcess()
+                    return
+                }
                 shot?.image?.close()
                 shot = null
             }
@@ -3759,7 +3833,7 @@ class CameraController(
         prog(sh, 5)
         try {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val base = if (SmartName.on(tv.context)) SmartName.build(tv.context, SmartName.mode(cfg)) else "IMG_${stamp}_L${sh.lens}"
+            val base = if (SmartName.on(tv.context)) SmartName.build(tv.context, sh.nameMode) else "IMG_${stamp}_L${sh.lens}"
             if (Build.VERSION.SDK_INT >= 34 && sh.format == ImageFormat.JPEG_R && !needsPixelWork(sh)) {
                 // Nothing to render into the picture: keep the camera's native Ultra HDR file untouched.
                 saved = saveBytes(sh.jpegs.first(), "$base.jpg", sh)
@@ -3791,14 +3865,14 @@ class CameraController(
                         else RawDeveloper.develop(img, sh.chars, res, Trim(), sh.p3, sh.tenBit)
                     img.close()
                     sh.image = null
-                    if (sh.p3) PhotoNr.apply(dev, if (cfg.scene in 1..2) 2 else cfg.photoNr.coerceIn(0, 2))
+                    if (sh.p3) PhotoNr.apply(dev, if (sh.scene in 1..2) 2 else sh.photoNr)
                     val out = finishLook(rotateBy(dev, sh.rotDeg), sh)
                     saved = saveBitmap(out, "$base.jpg", sh.quality, sh)
                     out.recycle()
                 }
             } else if (sh.jpegs.size > 1) {
                 // astro: several long frames added together (linear light) to make up the full exposure
-                val sum = FrameStack.sum(sh.jpegs, cfg.scene == 1) ?: throw IllegalStateException("Couldn't combine the frames")
+                val sum = FrameStack.sum(sh.jpegs, sh.scene == 1) ?: throw IllegalStateException("Couldn't combine the frames")
                 val out = finishLook(rotateBy(sum, sh.rotDeg), sh)
                 saved = saveBitmap(out, "$base.jpg", sh.quality, sh)
                 out.recycle()
@@ -3854,7 +3928,7 @@ class CameraController(
             return saveBytes(uprightJpeg(sh.jpegs[sh.hdrRef], sh.rotDeg), "$base.jpg", sh)
         }
         val fused = fuseShot(sh)
-        val map: Any? = if (Build.VERSION.SDK_INT >= 34 && gainMapOn) fused?.gainMap?.let { GainMaps.merged(it, sh.hdrFactor) } else null
+        val map: Any? = if (Build.VERSION.SDK_INT >= 34 && sh.gainMap) fused?.gainMap?.let { GainMaps.merged(it, sh.hdrFactor) } else null
         val bmp = fused?.bitmap ?: run {
             val b = ImgDecode.decode(sh.jpegs[sh.hdrRef])
                 ?: throw IllegalStateException("Couldn't decode the HDR base exposure")
@@ -3889,7 +3963,7 @@ class CameraController(
         fun step(next: android.graphics.Bitmap?) { if (next != null) { if (clean !== fused.bitmap) clean.recycle(); clean = next } }
         // Lifting shadows also lifts their noise, so after the ISP's own NR a light edge-preserving clean-up follows.
         // It scales with the lift, the ISO and Image > Noise reduction (Off = none), and only runs when shadow lift ran.
-        val nr = cfg.photoNr.coerceIn(0, 2)
+        val nr = sh.photoNr
         var denoise = 0f
         if (lift > 0 && nr > 0) {
             val k = (lift / 30f) * (if (nr == 2) 1.6f else 1f)
@@ -3909,7 +3983,7 @@ class CameraController(
         val fused = fuseShot(sh) ?: return null
         var uri: Uri? = null
         try {
-            val gm = if (gainMapOn) fused.gainMap else null
+            val gm = if (sh.gainMap) fused.gainMap else null
             var withMap = false
             if (gm != null && Build.VERSION.SDK_INT >= 34) {
                 // Android's own encoder writes the gain map
@@ -4037,7 +4111,7 @@ class CameraController(
     }
 
     /** Bursts stay fast and sensor output stays untouched. */
-    private fun wantsGainMap(sh: Shot) = gainMapOn && !sh.fast && !cfg.sensorOutput
+    private fun wantsGainMap(sh: Shot) = sh.gainMap && !sh.fast && !sh.sensorOutput
 
     private fun saveBitmap(bmp: Bitmap, name: String, q: Int, sh: Shot? = null, hdrMap: Any? = null): Uri {
         sh?.let { prog(it, 92) }
@@ -4585,8 +4659,8 @@ class CameraController(
      * hundreds of milliseconds on the UI thread) came in between, so the audio kept running after the last picture
      * and players showed a frozen last frame.
      */
-    fun stopRecording() {
-        if (!recording) return
+    fun stopRecording(after: (() -> Unit)? = null) {
+        if (!recording) { after?.invoke(); return }
         recording = false
         recAwbHold = false
         gaOn = false
@@ -4596,10 +4670,6 @@ class CameraController(
         stopping = true
         val rec = recorder
         val sess = session
-        val completedOutput = out
-        val unusedNextOutput = nextOut
-        out = null
-        nextOut = null
         ui.onRecording(false) // the screen goes back to standby immediately
         stopExec.execute {
             var ok = true
@@ -4607,6 +4677,14 @@ class CameraController(
                 rec?.stop() // first: video and audio end together
             } catch (e: RuntimeException) {
                 ok = false
+            }
+            val tailEmpty = rec?.tailEmpty == true
+            // Only now (every encoder thread has ended, so no file split can still happen) decide which files are which.
+            // Taking them before the stop could discard the segment that a split had just started.
+            val (completedOutput, unusedNextOutput) = synchronized(outLock) {
+                val o = out; val n = nextOut
+                out = null; nextOut = null
+                o to n
             }
             try {
                 sess?.stopRepeating()
@@ -4618,14 +4696,16 @@ class CameraController(
                 unusedNextOutput?.let { discardOutput(it) }
                 releaseRecorder()
                 stopping = false
-                if (!ok) ui.onMessage("Recording was too short or contained no valid video frames; file discarded")
-                if (!released) configureAndStart()
+                if (!ok && !tailEmpty) ui.onMessage("Recording was too short or contained no valid video frames; file discarded")
+                if (after != null) after() else if (!released) configureAndStart()
                 ui.onClipSaved()
             }
         }
     }
 
     @Volatile private var stopping = false
+    private val outLock = Any() // guards out / nextOut, which the encoder thread swaps at a file split
+    private val releaseExec = Executors.newSingleThreadExecutor()
     private val stopExec = Executors.newSingleThreadExecutor()
 
     /** Used when the app goes to the background: everything finishes before the camera is closed. */
@@ -4646,12 +4726,13 @@ class CameraController(
             session?.abortCaptures()
         } catch (_: Exception) {
         }
-        val completedOutput = out
-        val unusedNextOutput = nextOut
+        val (completedOutput, unusedNextOutput) = synchronized(outLock) {
+            val o = out; val n = nextOut
+            out = null; nextOut = null
+            o to n
+        }
         if (ok) completedOutput?.let { finalizeOutput(it) } else completedOutput?.let { discardOutput(it) }
         unusedNextOutput?.let { discardOutput(it) }
-        out = null
-        nextOut = null
         releaseRecorder()
         ui.onRecording(false)
         ui.onClipSaved()

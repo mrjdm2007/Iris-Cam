@@ -36,7 +36,9 @@ object BlurPreviewPage {
      */
     fun show(
         a: MainActivity, tv: TextureView, eyeMode: Boolean, eyeStart: FloatArray, sliders: List<Slider>,
-        strength: () -> Float, alive: () -> Boolean, closed: () -> Unit
+        strength: () -> Float, alive: () -> Boolean, closed: () -> Unit,
+        /** Photo background blur: the percent the saved picture would use now. The preview then runs the photo's own blur. */
+        percent: (() -> Int)? = null
     ) {
         if (!tv.isAvailable || tv.width <= 0 || tv.height <= 0) return
         fun dp(v: Int) = Ui.dp(a, v)
@@ -202,7 +204,41 @@ object BlurPreviewPage {
         val smooth = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
         val whole = android.graphics.Rect(0, 0, smallW, smallH)
 
+        val marks = AtomicBoolean(true)
+        note.setOnClickListener { marks.set(!marks.get()) }
+        var usedPercent = -1
+
+        /** Draws exactly what the photo code would do to this frame, with the blurred part tinted. False = not available yet. */
+        fun paintReal(out: Bitmap): Boolean {
+            if (eyeMode || percent == null) return false
+            val cut = subject.get() ?: return false
+            val pct = percent()
+            usedPercent = pct
+            if (original.get() || pct <= 0) { input.getPixels(px, 0, w, 0, 0, w, h); out.setPixels(px, 0, w, 0, 0, w, h); return true }
+            val done = PhotoPortraitBlur.apply(input, pct, 1, CutoutCache.Cutout(cut.mask, cut.w, cut.h, cut.atMs, true)) ?: return false
+            done.getPixels(px, 0, w, 0, 0, w, h)
+            done.recycle()
+            if (marks.get()) {
+                val m = cut.mask.copyOf().also { if (PhotoEyeBlur.bgTransition > 0) PhotoEyeBlur.soften(it, cut.w, cut.h) }
+                for (y in 0 until h) for (x in 0 until w) {
+                    val k = 1f - ((m[(y * cut.h / h) * cut.w + x * cut.w / w] - 0.05f) / 0.9f).coerceIn(0f, 1f)
+                    val t = (k * 56f).toInt() // a light tint that follows the softness of the edge
+                    if (t <= 1) continue
+                    val i = y * w + x
+                    val c = px[i]
+                    val keep = 256 - t
+                    val r = (((c shr 16) and 255) * keep) shr 8
+                    val g = (((c shr 8) and 255) * keep + 255 * t) shr 8
+                    val bl = ((c and 255) * keep) shr 8
+                    px[i] = -0x1000000 or (r shl 16) or (g shl 8) or bl
+                }
+            }
+            out.setPixels(px, 0, w, 0, 0, w, h)
+            return true
+        }
+
         fun paint(out: Bitmap) {
+            if (paintReal(out)) return
             input.getPixels(px, 0, w, 0, 0, w, h)
             for (i in px.indices) {
                 val c = px[i]
@@ -275,7 +311,12 @@ object BlurPreviewPage {
                         if (open && ok) {
                             picture.setImageBitmap(out)
                             picture.invalidate()
-                            note.text = if (!eyeMode && subject.get() == null) "● Looking for the subject…" else "● Green = blurred"
+                            note.text = when {
+                                !eyeMode && subject.get() == null -> "● Looking for the subject…"
+                                percent != null && usedPercent == 0 -> "● No blur right now: no face, or the subject is too far"
+                                percent != null -> "● Real blur $usedPercent% · tap to ${if (marks.get()) "hide" else "show"} green"
+                                else -> "● Green = blurred"
+                            }
                         }
                         painting.set(false)
                     }

@@ -847,7 +847,7 @@ class CropRenderer(
             val ps = passSizeRendered
             GLES20.glReadPixels(0, 0, ps, ps, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, mlBuf)
             mlBuf.rewind()
-            val bmp = Bitmap.createBitmap(ps, ps, Bitmap.Config.ARGB_8888)
+            val bmp = MlFramePool.take(ps)
             bmp.copyPixelsFromBuffer(mlBuf)
             seg.submit(bmp, rect)
         } finally {
