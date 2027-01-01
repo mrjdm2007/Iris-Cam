@@ -85,6 +85,8 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 class MainActivity : Activity(), CameraController.Callbacks {
+    override fun attachBaseContext(newBase: android.content.Context) = super.attachBaseContext(ScreenScale.wrap(newBase))
+
 
     private class Readout(val box: LinearLayout, val value: TextView)
 
@@ -620,6 +622,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         super.onCreate(savedInstanceState)
         AiModels.ctx = applicationContext
         CineLut.customDir = filesDir
+        // read an imported .cube ahead of time, away from the screen's thread
+        Thread { CineLut.get(CineLut.CUSTOM_ID) }.apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
         SoundStudio.load(this)
         getSharedPreferences("iris_ui", MODE_PRIVATE).let { ui ->
             if (!ui.getBoolean("layout_v4", false)) {
@@ -1224,8 +1228,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
             anim?.cancel()
             if (!animate) { pos = t; invalidate(); return }
             anim = android.animation.ValueAnimator.ofFloat(pos, t).apply {
-                duration = 300
-                interpolator = android.view.animation.PathInterpolator(0.3f, 0f, 0f, 1f)
+                duration = 420
+                interpolator = android.view.animation.PathInterpolator(0.34f, 1.35f, 0.44f, 1f)
                 addUpdateListener { pos = it.animatedValue as Float; invalidate() }
                 start()
             }
@@ -1263,15 +1267,17 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val w = width.toFloat(); val h = height.toFloat()
             val r = h / 2f
             canvas.drawRoundRect(0f, 0f, w, h, r, r, pill)
-            val tx = r + (w - 2 * r) * pos
-            val stretch = r * 0.5f * (1f - kotlin.math.abs(2f * pos - 1f)) // the pill stretches mid-way
+            val at = pos.coerceIn(0f, 1f)
+            val tx = r + (w - 2 * r) * at
+            val stretch = r * 0.5f * (1f - kotlin.math.abs(2f * at - 1f)) // the pill stretches mid-way
             canvas.drawRoundRect(tx - r - stretch, 0f, tx + r + stretch, h, r, r, thumb)
             val ic = h * 0.30f
             val leftC = r; val rightC = w - r
             // photo icon (left): dark on the thumb, cream otherwise; video icon (right) the other way round
             val photoOn = pos < 0.5f
-            camera(canvas, leftC, r, ic, if (photoOn) dark else cream, if (photoOn) hole else holeOff.also { it.strokeWidth = ic * 0.14f })
-            video(canvas, rightC, r, ic, if (photoOn) cream else dark)
+            // the chosen icon grows as the thumb arrives under it
+            camera(canvas, leftC, r, ic * (1f + 0.14f * (1f - at)), if (photoOn) dark else cream, if (photoOn) hole else holeOff.also { it.strokeWidth = ic * 0.14f })
+            video(canvas, rightC, r, ic * (1f + 0.14f * at), if (photoOn) cream else dark)
         }
     }
 
@@ -1945,7 +1951,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
             prefs.edit().putInt("format_backup", cfg.photoFormat).apply()
             cfg.photoFormat = 2
             cfg.scene = 0
-            if (cfg.flashMode != 0) { cfg.flashMode = 0; toast("Flash turned off while HDR is on") }
             prefs.edit().putInt("zerodce4", prefs.getInt("zerodce_pick", ZeroDce.DEFAULT_PCT)).apply() // shadow lift comes on by itself with HDR
             ZeroDce.warmUp()
             toast("HDR on · ${cfg.hdrFrames} frames")
@@ -2149,7 +2154,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         root.addView(eyeView, lp(MATCH, MATCH, Gravity.CENTER))
         // live CPU / GPU / RAM load in the very corner: no padding, tiny, colour coded green / yellow / red
         statsView = LoadMeter(this)
-        root.addView(statsView, lp(WRAP, WRAP, Gravity.TOP or Gravity.START).apply { setMargins(dp(6), dp(4), 0, 0) })
+        drag("loadMeter", statsView, WRAP, WRAP, Gravity.TOP or Gravity.START, 0, 0, 0, 0)
         audioAlert = TextView(this).apply {
             setTextColor(Color.WHITE)
             textSize = 12f
@@ -3076,11 +3081,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
             chrome += topRow2.measuredHeight
         }
         chromeBottomPx = chrome
-        if (::statsView.isInitialized) (statsView.layoutParams as? FrameLayout.LayoutParams)?.let {
-            it.gravity = Gravity.TOP or (if (p) Gravity.START else Gravity.CENTER_HORIZONTAL)
-            it.topMargin = if (p) 0 else chrome + dp(2)
-            statsView.layoutParams = it
-        }
         val strip = if (p) dp(46) else 0
         statusBlockPx = chrome + strip + dp(4) + dp(66) // three short status lines sit here, 22 dp apart
 
@@ -3194,13 +3194,27 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val clash = left + ro[0] + g > W - right - ft[0]
             put("focusTools", W - right - ft[0], if (clash) botOf("readouts", chromeBottomPx) + g else chromeBottomPx + g, false)
             val sTop = botOf("focusTools", chromeBottomPx) + g
+            // CPU / GPU / RAM / TEMP: the free strip beside the gear and Fast button, left of the focus LOCK
+            run {
+                val lm = planSize("loadMeter")
+                if (lm[0] > 0) {
+                    val gearRow = out["toolMore"]
+                    val x = (gearRow?.let { it[0] + it[2] } ?: left) + g + (if (frames.any { it.key == "toolFast" && it.visibility == View.VISIBLE }) planSize("toolFast")[0] + g else 0)
+                    val room = (out["focusLock"]?.get(0) ?: (W - right)) - g - x
+                    val fit = (room / lm[0].toFloat()).coerceIn(0.6f, 1f)
+                    val w = (lm[0] * fit).roundToInt()
+                    val h = (lm[1] * fit).roundToInt()
+                    if (gearRow != null && room >= (lm[0] * 0.6f)) out["loadMeter"] = intArrayOf(x, gearRow[1] + (gearRow[3] - h) / 2, w, h)
+                    else out["loadMeter"] = intArrayOf(left, botOf("readouts", chromeBottomPx) + g, lm[0], lm[1])
+                }
+            }
             val hs = planSize("histogram")
             put("histogram", W - right - hs[0] - dp(8), insT + dp(11), false)
             frames.firstOrNull { it.key == "histogram" }?.translationZ = dp(8).toFloat()
             val sBottom = (out["focusLock"]?.get(1) ?: minOf(topOf("rec", bottomEdge), topOf("mode", bottomEdge), topOf("thumb", bottomEdge))) - g
             // one length from the screen size alone, so photo and video match
-            val long = (H * 0.45f).roundToInt()
-            out["focusSlider"] = intArrayOf(W - right - sliderW, maxOf(sTop, sBottom - long), sliderW, long)
+            val long = maxOf((H * 0.45f).roundToInt(), minOf(sBottom - sTop, (H * 0.55f).roundToInt()))
+            out["focusSlider"] = intArrayOf(W - right - sliderW, maxOf(sTop, sBottom - long), sliderW, minOf(long, sBottom - sTop).coerceAtLeast(dp(160)))
         } else {
             val top = chromeBottomPx + g
             // bottom row first, so nothing can push the photo / video switch out of its corner
@@ -3210,13 +3224,26 @@ class MainActivity : Activity(), CameraController.Callbacks {
             put("rec", leftOf("mode", W - right) - dp(14) - rc[0], (H * 0.966f).roundToInt() - rc[1], true)
             val sliderBottom = minOf((H * 0.838f).roundToInt(), topOf("mode", bottomEdge) - g)
             // one length from the screen size alone, so photo and video match
-            val long = (H * 0.5f).roundToInt()
-            val slider = intArrayOf(W - right - sliderW, maxOf(top, sliderBottom - long), sliderW, long)
+            // the whole free height beside the AF / LOCK column, so the track is not squeezed in landscape
+            val long = (sliderBottom - top).coerceAtLeast((H * 0.5f).roundToInt())
+            val slider = intArrayOf(W - right - sliderW, maxOf(top, sliderBottom - long), sliderW, minOf(long, sliderBottom - top).coerceAtLeast(dp(160)))
             out["focusSlider"] = slider
             placed.add(intArrayOf(slider[0], slider[1], slider[0] + slider[2], slider[1] + slider[3]))
             val colRight = slider[0] - g // right edge of the AF / LOCK / gallery column
 
             put("histogram", left, top, false)
+            run {
+                val lm = planSize("loadMeter")
+                if (lm[0] > 0) {
+                    val stripRight = if (::tv.isInitialized && tv.width > 0 && tv.left > left + dp(120)) tv.left else (W * 0.2f).roundToInt()
+                    val fit = ((stripRight - left - g) / lm[0].toFloat()).coerceIn(0.6f, 1f)
+                    val w = (lm[0] * fit).roundToInt()
+                    val h = (lm[1] * fit).roundToInt()
+                    val y = botOf("histogram", top) + g
+                    out["loadMeter"] = intArrayOf(left, y, w, h)
+                    placed.add(intArrayOf(left, y, left + w, y + h))
+                }
+            }
             put("focusTools", colRight - planSize("focusTools")[0], top, false)
             put("focusLock", colRight - planSize("focusLock")[0], botOf("focusTools", top) + g, false)
 
@@ -3355,6 +3382,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (f.key == "focusSlider") { // its height follows the free space between the top and bottom controls
             val lpp = f.layoutParams
             if (lpp.height != t[3] || lpp.width != t[2]) { lpp.width = t[2]; lpp.height = t[3]; f.layoutParams = lpp }
+        }
+        if (f.key == "loadMeter" && f.width > 0) {
+            val fit = (t[2] / f.width.toFloat()).coerceIn(0.6f, 1f)
+            f.scaleX = fit
+            f.scaleY = fit
         }
         if (f.key == "readouts" && !isPortrait() && f.width > 0) {
             val fit = (t[2] / f.width.toFloat()).coerceIn(0.6f, 1f)
@@ -3504,6 +3536,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             statsView.visibility = View.VISIBLE
             statsView.alpha = 0f
             statsView.animate().alpha(1f).setDuration(220).start()
+            scheduleDefaultsRelayout() // the panel takes its place in the layout now that it has a size
         }
         SysStats.update(this)
         val hot = SysStats.temp >= 43f || thermal >= 3
@@ -3771,7 +3804,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 this, tv, eyeOn, cam.lastEye() ?: floatArrayOf(0.5f, 0.4f), sliders,
                 { if (eyeOn) PhotoEyeBlur.amount / 2f else if (cfg.portraitSmart) 1f else bar.progress / 100f },
                 { activityResumed },
-                { pageOpen = false; refresh() }
+                { pageOpen = false; refresh() },
+                if (eyeOn || video) null else ({
+                    // same rule as the saved photo: Smart follows the focus distance, Manual uses the slider
+                    if (cfg.portraitSmart) cam.previewBlurPercent() else bar.progress.let { if (it == 40) 41 else it }
+                })
             )
             if (!tv.isAvailable) pageOpen = false
         }
@@ -4170,7 +4207,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         root.postDelayed({ resolveOverlaps() }, 250L)
     }
 
-    private val PANEL_PRIORITY = listOf("rec", "thumb", "mode", "focusSlider", "focusLock", "focusTools", "zoomPanel", "exposurePanel", "rackPanel", "readouts", "histogram")
+    private val PANEL_PRIORITY = listOf("rec", "thumb", "mode", "focusSlider", "focusLock", "focusTools", "zoomPanel", "exposurePanel", "rackPanel", "readouts", "histogram", "loadMeter")
 
     /** Safety net for saved / odd layouts: when two visible panels overlap, the less important one goes back to its default slot. */
     private fun resolveOverlaps() {
@@ -4755,10 +4792,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 "Privacy policy" to { AboutPages.privacy(this) },
                 "Credits" to { AboutPages.credits(this) },
                 "Flash brightness: ${getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("flash_level", 100)}%" to {
-                    val levels = listOf(50, 60, 70, 80, 90, 100)
-                    choose("Brightness of the photo flash (needs phone support below 100%)", levels.map { "$it%" }) {
+                    val levels = listOf(25, 40, 50, 60, 70, 80, 90, 100)
+                    if (cam.flashBrightnessAdjustable) choose("Brightness of the photo flash", levels.map { "$it%" }) {
                         getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("flash_level", levels[it]).apply()
-                    }
+                    } else toast("This phone's camera does not let apps change flash brightness, so the flash fires at 100%")
                 },
                 "Double exposure opacity: ${getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("dx_alpha", 50)}%" to {
                     val levels = listOf(20, 30, 40, 50, 60, 70, 80)
@@ -4889,7 +4926,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             }
         },
         "HDR frames: ${cfg.hdrFrames}" to {
-            choose("HDR frames (Mertens)", listOf("2 frames (-0.8, 0 EV)", "3 frames (-0.8, 0, +0.6 EV)")) {
+            choose("HDR frames (Mertens)", listOf("2 frames (-0.8, 0 EV)", "3 frames (-1.9, -0.9, 0 EV)", "4 frames (-2, -1, 0, +1 EV)", "5 frames (-2.8, -1.8, -0.8, 0, +1 EV)")) {
                 cfg.hdrFrames = it + 2
                 cfgDirty = true
                 store.save("last", cfg)
@@ -5433,11 +5470,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             return
         }
         cfg.flashMode = (cfg.flashMode + 1) % 3
-        if (cfg.flashMode != 0 && cfg.photoFormat >= 2) {
-            cfg.photoFormat = 0
-            getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce4", 0).apply()
-            toast("HDR turned off while flash is on")
-        }
+        if (cfg.flashMode != 0 && cfg.photoFormat >= 2) toast("HDR with flash: the flash fires once for every HDR frame")
         applyLive()
     }
 
@@ -5679,7 +5712,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
             cfg.photoFormat = 3
             cfg.photoP3 = false
             cfg.scene = 0
-            if (cfg.flashMode != 0) { cfg.flashMode = 0; toast("Flash turned off while HDR is on") }
         }
         photoFormatChanged()
     }
