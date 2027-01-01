@@ -49,7 +49,7 @@ object ZeroDce {
 
     /** Changes [bmp] (mutable ARGB_8888) in place. Returns false, leaving it untouched, if the model cannot run. */
     /** Default shadow lift (percent of the model's suggested brightening) for HDR photos. */
-    const val DEFAULT_PCT = 18
+    const val DEFAULT_PCT = 30
 
     @Synchronized fun apply(bmp: Bitmap, opacity: Float): Boolean = runCatching {
         val NAME = requireNotNull(name())

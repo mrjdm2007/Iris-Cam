@@ -48,6 +48,8 @@ object Ui {
 
     fun rounded(c: Context, fill: Int, radiusDp: Float, stroke: Int? = null) = GradientDrawable().apply {
         setColor(fill)
+        // tiles without an outline of their own get a faint one, so they read as raised controls everywhere
+        if (stroke == null && fill == TILE) setStroke(maxOf(1, (c.resources.displayMetrics.density * 0.75f).toInt()), 0x17FFFFFF)
         cornerRadius = Themes.radius * (if (radiusDp in 14f..30f) 12f else radiusDp) * c.resources.displayMetrics.density
         if (stroke != null) setStroke(maxOf(1, (c.resources.displayMetrics.density * 0.75f).toInt()), stroke) // hairline
     }
@@ -71,7 +73,7 @@ object Ui {
     }
 
     fun sectionLabel(c: Context, t: String) =
-        text(c, t, 13f, MUTED).apply {
+        text(c, t.uppercase(), 11.5f, MUTED, bold = true, spacing = 0.09f).apply {
             setPadding(dp(c, 4), dp(c, 20), dp(c, 4), dp(c, 10))
         }
 
@@ -200,7 +202,7 @@ object Ui {
         }
         val sla = android.animation.StateListAnimator()
         sla.addState(intArrayOf(android.R.attr.state_pressed), anim(depth, 90, android.view.animation.DecelerateInterpolator()))
-        sla.addState(intArrayOf(), anim(1f, 200, android.view.animation.PathInterpolator(0.3f, 1.3f, 0.5f, 1f)))
+        sla.addState(intArrayOf(), anim(1f, 320, android.view.animation.PathInterpolator(0.34f, 1.7f, 0.5f, 1f)))
         v.stateListAnimator = sla
     }
 

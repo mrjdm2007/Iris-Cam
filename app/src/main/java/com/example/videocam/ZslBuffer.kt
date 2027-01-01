@@ -16,6 +16,31 @@ import java.io.ByteArrayOutputStream
  */
 class ZslBuffer(val width: Int, val height: Int, private val handler: Handler, private val onBrightness: (Float) -> Unit) {
     class Frame(val nv21: ByteArray, val width: Int, val height: Int) {
+        /** The same pixels turned clockwise by 0, 90, 180 or 270 degrees (no quality loss). */
+        fun rotated(degrees: Int): Frame {
+            if (degrees != 90 && degrees != 180 && degrees != 270) return this
+            val swap = degrees != 180
+            val w = if (swap) height else width
+            val h = if (swap) width else height
+            val out = ByteArray(nv21.size)
+            // [size] is the pair size: 1 for brightness, 2 for the interleaved colour plane
+            fun turn(from: Int, sw: Int, sh: Int, size: Int) {
+                var at = from
+                val dw = if (swap) sh else sw
+                val dh = if (swap) sw else sh
+                for (y in 0 until dh) for (x in 0 until dw) {
+                    val sx = when (degrees) { 90 -> y; 180 -> sw - 1 - x; else -> sw - 1 - y }
+                    val sy = when (degrees) { 90 -> sh - 1 - x; 180 -> sh - 1 - y; else -> x }
+                    val src = from + (sy * sw + sx) * size
+                    out[at++] = nv21[src]
+                    if (size == 2) out[at++] = nv21[src + 1]
+                }
+            }
+            turn(0, width, height, 1)
+            turn(width * height, width / 2, height / 2, 2)
+            return Frame(out, w, h)
+        }
+
         fun jpeg(quality: Int): ByteArray {
             val out = ByteArrayOutputStream(width * height / 4)
             YuvImage(nv21, ImageFormat.NV21, width, height, null).compressToJpeg(Rect(0, 0, width, height), quality, out)

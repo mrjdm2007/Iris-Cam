@@ -37,7 +37,7 @@ object UltraHdr {
      * 0..255 = log(gain) / log([factor]); it must be upright and match the picture's aspect ratio.
      */
     fun assemble(base: ByteArray, gainMap: Bitmap, factor: Float): ByteArray? {
-        if (factor < 1.05f) return null
+        if (factor < 1.5f) return null
         val bos = ByteArrayOutputStream()
         if (!gainMap.compress(Bitmap.CompressFormat.JPEG, 96, bos)) return null
         return mux(base, bos.toByteArray(), factor)
