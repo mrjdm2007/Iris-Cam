@@ -23,7 +23,7 @@ object ToneFx {
     private val SKIN = floatArrayOf(0f, 0.2f, 0.3f, 0.4f)
     fun skinAmount() = SKIN[skin().coerceIn(0, 3)]
 
-    val ROLL_NAMES = listOf("Off", "Soft knee (Reinhard)", "Filmic (shoulder + toe)")
+    val ROLL_NAMES = listOf("Off", "Soft (natural)", "Filmic (stronger, deeper shadows)")
     val PURK_NAMES = listOf("Off", "Subtle · red −5%, blue +3%", "Medium · red −7.5%, blue +4.5%", "Strong · red −10%, blue +6%")
     val SKIN_NAMES = listOf("Off", "20% hue lock", "30% hue lock", "40% hue lock")
 
@@ -35,9 +35,12 @@ object ToneFx {
         "uniform float uHlc;vec3 hlc(vec3 c){if(uHlc<=0.0)return c;float L=dot(c,vec3(0.2126,0.7152,0.0722));" +
         "if(L<=0.7)return c;float x=(L-0.7)/0.3;return c*((0.7+0.3*x/(1.0+uHlc*x))/L);}" +
         "vec3 rollOff(vec3 c){float L=dot(c,vec3(0.2126,0.7152,0.0722));float n=L;" +
-        "float k=uRoll<1.5?0.65:0.55;if(L>k){float x=(L-k)/(1.0-k);float y=uRoll<1.5?x/(1.0+0.5*x):1.0-exp(-x);n=k+(1.0-k)*y;}" +
+        "float k=uRoll<1.5?0.68:0.56;float a=uRoll<1.5?0.10:0.20;" +
+        "if(L>k){float x=(L-k)/(1.0-k);float w=k+(1.0-k)/(1.0+a);" +
+        "n=x<=1.0?k+(1.0-k)*x/(1.0+a*x):w+(1.0-w)*(1.0-exp(-3.0*(x-1.0)));}" +
         "if(uRoll>1.5&&L<0.1){n=L*(0.88+0.12*smoothstep(0.0,0.1,L));}" +
-        "return c*(n/max(L,0.0001));}" +
+        "vec3 o=c*(n/max(L,0.0001));o=mix(vec3(n),o,1.0-0.25*smoothstep(0.8,1.0,n));" +
+        "float m=max(o.r,max(o.g,o.b));if(m>1.0&&m>n){o=vec3(n)+(o-vec3(n))*((1.0-min(n,1.0))/(m-n));}return o;}" +
         "vec3 skinLock(vec3 pre,vec3 post,float alpha){" +
         "float I0=0.596*pre.r-0.274*pre.g-0.322*pre.b;float Q0=0.211*pre.r-0.523*pre.g+0.312*pre.b;" +
         "float ch=length(vec2(I0,Q0));float cs=dot(vec2(I0,Q0),vec2(0.995004,0.099833))/max(ch,0.0001);" +
@@ -61,16 +64,21 @@ object ToneFx {
 
     fun rollOffCpu(r: Float, g: Float, b: Float, level: Int, out: FloatArray) {
         val l = 0.2126f * r + 0.7152f * g + 0.0722f * b
-        if (l <= 0.75f && (level < 2 || l >= 0.1f)) { out[0] = r; out[1] = g; out[2] = b; return } // untouched range
+        val knee = if (level < 2) 0.68f else 0.56f
+        if (l <= knee && (level < 2 || l >= 0.1f)) { out[0] = r; out[1] = g; out[2] = b; return } // untouched range
         var n = l
-        if (l > 0.75f) {
-            val x = (l - 0.75f) / 0.25f
-            val y = if (level < 2) x / (1f + 0.35f * x) else 1f - exp(-x)
-            n = 0.75f + 0.25f * y
+        if (l > knee) {
+            val a = if (level < 2) 0.10f else 0.20f
+            val x = (l - knee) / (1f - knee)
+            val white = knee + (1f - knee) / (1f + a)
+            n = if (x <= 1f) knee + (1f - knee) * x / (1f + a * x) else white + (1f - white) * (1f - exp(-3f * (x - 1f)))
         }
         if (level >= 2 && l < 0.1f) n = l * (0.88f + 0.12f * smooth(0f, 0.1f, l))
         val k = n / max(l, 0.0001f)
-        out[0] = r * k; out[1] = g * k; out[2] = b * k
+        val keep = 1f - 0.25f * smooth(0.8f, 1f, n) // colour fades gently near white
+        out[0] = n + (r * k - n) * keep; out[1] = n + (g * k - n) * keep; out[2] = n + (b * k - n) * keep
+        val top = maxOf(out[0], out[1], out[2])
+        if (top > 1f && top > n) for (i in 0..2) out[i] = n + (out[i] - n) * ((1f - minOf(n, 1f)) / (top - n))
     }
 
     /** [out] = post with the skin-line pixels' hue locked back toward pre (same maths as skinLock in GLSL). */

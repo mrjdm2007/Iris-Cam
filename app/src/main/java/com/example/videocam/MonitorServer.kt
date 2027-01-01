@@ -227,6 +227,15 @@ class MonitorServer(private val host: Host, val pin: String, private val tls: ja
         return 401
     }
 
+    @Volatile private var lastZip: Pair<ByteArray, ByteArray>? = null // page and its compressed form
+
+    private fun zipped(page: ByteArray): ByteArray {
+        lastZip?.let { if (it.first.contentEquals(page)) return it.second }
+        val out = java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(out).use { it.write(page) }
+        return out.toByteArray().also { lastZip = page to it }
+    }
+
     private fun handle(sock: Socket) {
         try {
             sock.tcpNoDelay = true
@@ -252,7 +261,7 @@ class MonitorServer(private val host: Host, val pin: String, private val tls: ja
                 "/", "/index.html" -> {
                     val zip = req.headers["accept-encoding"]?.contains("gzip") == true
                     val page = Themes.web(host.page())
-                    val body = if (!zip) page else java.io.ByteArrayOutputStream().also { o -> java.util.zip.GZIPOutputStream(o).use { it.write(page) } }.toByteArray()
+                    val body = if (!zip) page else zipped(page)
                     respond(out, 200, "text/html; charset=utf-8", body, gzip = zip)
                 }
                 "/lighting" -> {

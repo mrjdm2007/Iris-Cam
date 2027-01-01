@@ -52,6 +52,8 @@ class GlVideoRecorder(
     private var audio: AudioRecord? = null
     private val dsp = AudioDsp(48_000)
     private var pcm = ShortArray(2048)
+    private var left = ShortArray(0)
+    private var right = ShortArray(0)
     @Volatile private var audioFailed = false
     private var muxer: MediaMuxer? = null
     private var vFormat: MediaFormat? = null
@@ -395,11 +397,12 @@ class GlVideoRecorder(
                             // Sound Studio: EQ, gain, gate, peak ceiling
                             if (channels == 1) dsp.process(SoundStudio.settings, pcm, count) else {
                                 // each side keeps its own filter memory
-                                val left = ShortArray(count / 2) { pcm[it * 2] }
-                                val right = ShortArray(count / 2) { pcm[it * 2 + 1] }
-                                dsp.process(SoundStudio.settings, left, left.size)
-                                dspRight.process(SoundStudio.settings, right, right.size)
-                                for (k in left.indices) { pcm[k * 2] = left[k]; pcm[k * 2 + 1] = right[k] }
+                                val half = count / 2
+                                if (left.size < half) { left = ShortArray(half); right = ShortArray(half) }
+                                for (k in 0 until half) { left[k] = pcm[k * 2]; right[k] = pcm[k * 2 + 1] }
+                                dsp.process(SoundStudio.settings, left, half)
+                                dspRight.process(SoundStudio.settings, right, half)
+                                for (k in 0 until half) { pcm[k * 2] = left[k]; pcm[k * 2 + 1] = right[k] }
                             }
                             sb.clear()
                             sb.put(pcm, 0, count)

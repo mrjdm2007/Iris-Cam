@@ -32,12 +32,16 @@ class ScopeView(context: Context) : View(context) {
         invalidate()
     }
 
+    private val maskBox = RectF()
+
+
     override fun onDraw(c: Canvas) {
         mask?.let {
             val s = minOf(width / it.width.toFloat(), height / it.height.toFloat())
             val x = (width - it.width * s) / 2
             val y = (height - it.height * s) / 2
-            c.drawBitmap(it, null, RectF(x, y, x + it.width * s, y + it.height * s), null)
+            maskBox.set(x, y, x + it.width * s, y + it.height * s)
+            c.drawBitmap(it, null, maskBox, null)
         }
         bins?.let { b ->
             val d = resources.displayMetrics.density

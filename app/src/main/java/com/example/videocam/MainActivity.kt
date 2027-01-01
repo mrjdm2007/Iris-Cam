@@ -637,6 +637,12 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 ui.edit().putBoolean("layout_v5", true).apply()
             }
         }
+        getSharedPreferences("iris_ui", MODE_PRIVATE).let { ui ->
+            if (!ui.getBoolean("layout_v6", false)) { // old saved positions would keep LOCK away from the slider
+                listOf("layout", "layout_14").forEach { getSharedPreferences(it, MODE_PRIVATE).edit().remove("focusLock").remove("focusSlider").remove("loadMeter").apply() }
+                ui.edit().putBoolean("layout_v6", true).apply()
+            }
+        }
         pendingQ14Exit = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("q14_active", false)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         store = Store(this)
@@ -663,6 +669,11 @@ class MainActivity : Activity(), CameraController.Callbacks {
         cfg.superSteady = false
         cfg.fastMovingObjects = false
         if (intent?.action == "android.media.action.VIDEO_CAMERA" || intent?.action == "android.media.action.VIDEO_CAPTURE") cfg.mode = 0
+        else if (fastAlways()) {
+            cfg.mode = 1
+            cfg.fastMovingObjects = true
+            if (cfg.photoFormat >= 2) cfg.photoFormat = 0 // HDR can't run with it
+        }
         Perf.cores = getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("perf_cores", 0)
         Perf.evGain = Math.pow(2.0, (cfg.evExtra / 2.2f).toDouble()).toFloat()
         if (pendingQ14Exit) {
@@ -2303,7 +2314,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         }
         toolsCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         tFast = chip("", { showFastSheet() }) {
-            if (cfg.fastMovingObjects) setFast(false) else showFastSheet()
+            if (!cam.manualSensor) toast("Fast Moving Objects needs manual exposure on this lens") else setFast(!cfg.fastMovingObjects)
         }
         tFast.text = iconText(R.drawable.ic_fast, "")
         tFast.contentDescription = "Fast moving objects"
@@ -3183,8 +3194,14 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val md = planSize("mode")
             put("mode", W - right - md[0] - dp(6), laneBottom - md[1], true)
             val lane1Top = minOf(topOf("exposurePanel", laneBottom), topOf("rec", laneBottom), topOf("mode", laneBottom))
+            // LOCK sits directly under the focus slider; its place is reserved first
             val fl = planSize("focusLock")
-            put("focusLock", W - right - fl[0], lane1Top - g - fl[1], true)
+            val lockW = if (fl[0] > 0) fl[0] else dp(60)
+            val lockH = if (fl[1] > 0) fl[1] else dp(40)
+            val lockL = minOf(W - right - sliderW / 2 - lockW / 2, W - right - lockW)
+            val lockT = lane1Top - g - lockH
+            out["focusLock"] = intArrayOf(lockL, lockT, lockW, lockH)
+            placed.add(intArrayOf(lockL, lockT, lockL + lockW, lockT + lockH))
             val rk = planSize("rackPanel")
             put("rackPanel", W - right - sliderW - g - rk[0], lane1Top - g - rk[1], true)
 
@@ -3211,10 +3228,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val hs = planSize("histogram")
             put("histogram", W - right - hs[0] - dp(8), insT + dp(11), false)
             frames.firstOrNull { it.key == "histogram" }?.translationZ = dp(8).toFloat()
-            val sBottom = (out["focusLock"]?.get(1) ?: minOf(topOf("rec", bottomEdge), topOf("mode", bottomEdge), topOf("thumb", bottomEdge))) - g
-            // one length from the screen size alone, so photo and video match
-            val long = maxOf((H * 0.45f).roundToInt(), minOf(sBottom - sTop, (H * 0.55f).roundToInt()))
-            out["focusSlider"] = intArrayOf(W - right - sliderW, maxOf(sTop, sBottom - long), sliderW, minOf(long, sBottom - sTop).coerceAtLeast(dp(160)))
+            // the slider fills all the height between the AF button and LOCK, whatever the screen size
+            val sHeight = (lockT - g - sTop).coerceAtLeast(dp(120))
+            out["focusSlider"] = intArrayOf(W - right - sliderW, lockT - g - sHeight, sliderW, sHeight)
         } else {
             val top = chromeBottomPx + g
             // bottom row first, so nothing can push the photo / video switch out of its corner
@@ -3223,17 +3239,21 @@ class MainActivity : Activity(), CameraController.Callbacks {
             val rc = planSize("rec")
             put("rec", leftOf("mode", W - right) - dp(14) - rc[0], (H * 0.966f).roundToInt() - rc[1], true)
             val sliderBottom = minOf((H * 0.838f).roundToInt(), topOf("mode", bottomEdge) - g)
-            // one length from the screen size alone, so photo and video match
-            // the whole free height beside the AF / LOCK column, so the track is not squeezed in landscape
-            val long = (sliderBottom - top).coerceAtLeast((H * 0.5f).roundToInt())
-            val slider = intArrayOf(W - right - sliderW, maxOf(top, sliderBottom - long), sliderW, minOf(long, sliderBottom - top).coerceAtLeast(dp(160)))
+            // the slider takes the free height and LOCK sits directly under it
+            val fl = planSize("focusLock")
+            val lockW = if (fl[0] > 0) fl[0] else dp(60)
+            val lockH = if (fl[1] > 0) fl[1] else dp(40)
+            val lockT = sliderBottom - lockH
+            val slider = intArrayOf(W - right - sliderW, top, sliderW, (lockT - g - top).coerceAtLeast(dp(120)))
             out["focusSlider"] = slider
+            val lockL = minOf(W - right - sliderW / 2 - lockW / 2, W - right - lockW)
+            out["focusLock"] = intArrayOf(lockL, lockT, lockW, lockH)
+            placed.add(intArrayOf(lockL, lockT, lockL + lockW, lockT + lockH))
             placed.add(intArrayOf(slider[0], slider[1], slider[0] + slider[2], slider[1] + slider[3]))
             val colRight = slider[0] - g // right edge of the AF / LOCK / gallery column
 
             put("histogram", left, top, false)
             put("focusTools", colRight - planSize("focusTools")[0], top, false)
-            put("focusLock", colRight - planSize("focusLock")[0], botOf("focusTools", top) + g, false)
             // the load readout has its own corner at the top right, well away from the histogram
             put("loadMeter", colRight - planSize("focusTools")[0] - g - planSize("loadMeter")[0], top, false)
 
@@ -3632,20 +3652,16 @@ class MainActivity : Activity(), CameraController.Callbacks {
         dropHdrForFast()
         applyLive()
         refreshUi()
-        toast("Fast Moving Objects ${if (on) "on" else "off"}")
+        toast(if (on) "Fast Moving Objects on · ${cam.preMs() / 1000f} s look-back" else "Fast Moving Objects off")
     }
 
     /** Asks how many photos a press should save and how far back they may come from. */
     private fun showFastSheet() {
         if (!cam.manualSensor) { toast("Fast Moving Objects needs manual exposure on this lens"); return }
         val p = getSharedPreferences("iris_ui", MODE_PRIVATE)
-        var shots = cam.preShots()
         var ms = cam.preMs()
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(4), dp(20), dp(12)) }
         fun full() = LinearLayout.LayoutParams(MATCH, WRAP)
-        box.addView(Ui.sectionLabel(this, "Photos per press"), full())
-        val row = LinearLayout(this)
-        box.addView(row, full())
         val timeTitle = Ui.sectionLabel(this, "Look back")
         box.addView(timeTitle, full())
         val bar = SeekBar(this).apply { max = 5; progress = ms / 100 - 1; Fx.tint(this); contentDescription = "Look back time" }
@@ -3660,6 +3676,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 paint.color = Ui.STROKE
                 c.drawRect(pad, y - dp(1), pad + span, y + dp(1), paint)
                 paint.color = Ui.ACCENT
+                val shots = ms / 100
                 for (i in 1..shots) {
                     val at = if (shots == 1) 1f else (600 - ms + ms * (i - 0.5f) / shots) / 600f
                     c.drawCircle(pad + span * at, y, dp(6).toFloat(), paint)
@@ -3671,32 +3688,43 @@ class MainActivity : Activity(), CameraController.Callbacks {
         box.addView(summary, full())
         val warning = Ui.text(this, "", 13f, 0xFFFFD60A.toInt(), bold = true).apply { setPadding(0, dp(8), 0, 0) }
         box.addView(warning, full())
-        val choices = listOf(1, 2, 3, 5, 8)
-        val chips = ArrayList<TextView>()
-        fun render() {
-            chips.forEachIndexed { i, v ->
-                val on = choices[i] == shots
+        // exposure choices: a row of buttons each, kept only if Save is pressed
+        fun pickRow(title: String, key: String, def: Int, options: List<Pair<String, Int>>, hint: String): () -> Int {
+            var chosen = p.getInt(key, def)
+            box.addView(Ui.sectionLabel(this, title), full())
+            val row = LinearLayout(this)
+            val views = ArrayList<TextView>()
+            fun paint() = views.forEachIndexed { i, v ->
+                val on = options[i].second == chosen
                 v.background = Ui.surface(this, if (on) Ui.ACCENT else Ui.TILE, 18f)
                 v.setTextColor(if (on) Ui.ON_ACCENT else Ui.TEXT)
             }
-            bar.isEnabled = shots > 1
-            bar.alpha = if (shots > 1) 1f else 0.35f
-            timeTitle.text = if (shots > 1) "LOOK BACK · ${ms / 1000f} s" else "LOOK BACK"
+            options.forEach { (name, value) ->
+                val v = Ui.text(this, name, 14f, Ui.TEXT, bold = true).apply {
+                    gravity = Gravity.CENTER
+                    minimumHeight = dp(44)
+                    setOnClickListener { chosen = value; paint() }
+                    Ui.pressFx(this)
+                }
+                views.add(v)
+                row.addView(v, LinearLayout.LayoutParams(0, WRAP, 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
+            }
+            paint()
+            box.addView(row, full())
+            box.addView(Ui.text(this, hint, 12f, Ui.MUTED), full())
+            return { chosen }
+        }
+        val maxIso = pickRow("Highest ISO", "fast_max_iso", 3200,
+            listOf("1600" to 1600, "3200" to 3200),
+            "1600 has less noise, but photos can be darker in low light.")
+        fun render() {
+            val shots = ms / 100
+            timeTitle.text = "LOOK BACK · ${ms / 1000f} s"
             summary.text = if (shots == 1) "One photo: the sharpest frame from the moment you press."
                 else "$shots photos spread over the ${ms / 1000f} s before your press."
-            warning.visibility = if (shots > 1 && ms > 300) View.VISIBLE else View.GONE
+            warning.visibility = if (ms > 300) View.VISIBLE else View.GONE
             warning.text = "High memory use: up to about ${minOf(360, (ms / 33 + 2) * 18)} MB. Other apps may close, and a phone low on memory keeps fewer frames."
             line.invalidate()
-        }
-        choices.forEach { n ->
-            val v = Ui.text(this, "$n", 16f, Ui.TEXT, bold = true).apply {
-                gravity = Gravity.CENTER
-                minimumHeight = dp(46)
-                setOnClickListener { shots = n; render() }
-                Ui.pressFx(this)
-            }
-            chips.add(v)
-            row.addView(v, LinearLayout.LayoutParams(0, WRAP, 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
         }
         bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(b: SeekBar?, v: Int, fromUser: Boolean) { ms = (v + 1) * 100; render() }
@@ -3704,17 +3732,77 @@ class MainActivity : Activity(), CameraController.Callbacks {
             override fun onStopTrackingTouch(b: SeekBar?) {}
         })
         render()
-        val builder = MaterialAlertDialogBuilder(this).setTitle("Fast moving objects")
+        MaterialAlertDialogBuilder(this).setTitle("Fast moving objects")
             .setView(ScrollView(this).apply { addView(box) })
-            .setPositiveButton(if (cfg.fastMovingObjects) "Apply" else "Turn on") { _, _ ->
-                p.edit().putInt("pre_shots", shots).putInt("pre_ms", ms).apply()
-                if (cfg.fastMovingObjects) { refreshUi(); cam.reconfigure() }
-                else { setFast(true); cam.reconfigure() }
+            .setPositiveButton("Save") { _, _ ->
+                p.edit().putInt("pre_ms", ms).putInt("fast_max_iso", maxIso()).apply()
+                refreshUi()
+                if (cfg.fastMovingObjects) cam.reconfigure()
             }
             .setNegativeButton("Cancel", null)
-        if (cfg.fastMovingObjects) builder.setNeutralButton("Turn off") { _, _ -> setFast(false) }
-        builder.show().also { Ui.sheet(it) }
+            .show().also { Ui.sheet(it) }
     }
+
+    override fun onRestart() { // coming back to the app counts as opening it
+        super.onRestart()
+        if (fastAlways() && cfg.mode == 1 && !cfg.fastMovingObjects) {
+            cfg.fastMovingObjects = true
+            if (cfg.photoFormat >= 2) cfg.photoFormat = 0
+            cfgDirty = true
+            refreshUi() // light the Fast button to match
+        }
+    }
+
+    private fun showFocusPullSheet() {
+        val p = getSharedPreferences("iris_ui", MODE_PRIVATE)
+        var mode = cfg.smartFocus.coerceIn(0, 3)
+        var time = cfg.smartFocusSec
+        var curve = p.getInt("pull_curve", 0)
+        var auto = if (p.getBoolean("pull_auto", true)) 1 else 0
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(4), dp(20), dp(16)) }
+        fun group(title: String, across: Boolean, options: List<Pair<String, Int>>, get: () -> Int, set: (Int) -> Unit) {
+            box.addView(Ui.sectionLabel(this, title), LinearLayout.LayoutParams(MATCH, WRAP))
+            val holder = LinearLayout(this).apply { orientation = if (across) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL }
+            val views = ArrayList<TextView>()
+            fun paint() = views.forEachIndexed { i, v ->
+                val on = options[i].second == get()
+                v.background = Ui.surface(this, if (on) Ui.ACCENT else Ui.TILE, 18f, if (on) Ui.ACCENT else Ui.STROKE)
+                v.setTextColor(if (on) Ui.ON_ACCENT else Ui.TEXT)
+            }
+            options.forEach { (name, value) ->
+                val v = Ui.text(this, name, 14f, Ui.TEXT, bold = true).apply {
+                    gravity = Gravity.CENTER
+                    minimumHeight = dp(48)
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    setOnClickListener { set(value); paint() }
+                    Ui.pressFx(this)
+                }
+                views.add(v)
+                val lp = if (across) LinearLayout.LayoutParams(0, WRAP, 1f) else LinearLayout.LayoutParams(MATCH, WRAP)
+                holder.addView(v, lp.apply { setMargins(dp(3), dp(3), dp(3), dp(3)) })
+            }
+            paint()
+            box.addView(holder, LinearLayout.LayoutParams(MATCH, WRAP))
+        }
+        group("Focus on", false, listOf("Off" to 0, "Faces · pull from face to face" to 1, "Subject and landscape" to 2, "Detect automatically" to 3), { mode }) { mode = it }
+        group("Pull time (video)", true, SmartFocus.TIMES.map { "$it s" to it }, { time }) { time = it }
+        group("Pull style", true, listOf("Smooth" to 0, "Even speed" to 1, "Soft landing" to 2), { curve }) { curve = it }
+        group("Focus the first target by itself", true, listOf("Yes" to 1, "Only when I tap" to 0), { auto }) { auto = it }
+        MaterialAlertDialogBuilder(this).setTitle("Smart focus pull")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Save") { _, _ ->
+                smartFocus.reset()
+                cfg.smartFocus = mode
+                cfg.smartFocusSec = time
+                cfgDirty = true
+                p.edit().putInt("pull_curve", curve).putBoolean("pull_auto", auto == 1).apply()
+                refreshUi()
+            }
+            .setNegativeButton("Cancel", null)
+            .show().also { Ui.sheet(it) }
+    }
+
+    private fun fastAlways() = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("fast_always", false)
 
     /** TOOLS > Performance: Auto, or a fixed number of worker cores for the heavy work. */
     private fun showPerformanceDialog() {
@@ -4768,9 +4856,6 @@ class MainActivity : Activity(), CameraController.Callbacks {
         sensorSettingsItem(),
         edgeItem(false),
         "Contrast by lens: ${runCatching { cam.cameraLabel(cfg.cameraId) }.getOrDefault(cfg.cameraId)} · ${(cfg.photoContrastByLens[cfg.cameraId] ?: cfg.photoContrast).coerceIn(0, 100)}%" to { showLensContrastPicker() },
-        "Fast moving objects: ${if (cfg.fastMovingObjects) "On" else "Off"}" to {
-            showFastSheet()
-        },
         "Colours: ${coloursText()}" to { pickColour() },
         "Noise reduction: ${arrayOf("Off", "Standard", "Heavy")[cfg.photoNr.coerceIn(0, 2)]}" to {
             choose("Noise reduction", listOf("Off (sharpest, most noise)", "Standard (phone default)", "Heavy (smoother, a bit softer)")) {
@@ -4933,10 +5018,18 @@ class MainActivity : Activity(), CameraController.Callbacks {
             Menu.Section("Lighting tools", listOf("Screen Light", "Lighting conditions")),
             Menu.Section("Device", listOf("Performance", "Phone capabilities")),
             Menu.Section("Privacy", listOf("Location tag", "Privacy policy")),
+            Menu.Section("Focus", listOf("Smart focus pull settings")),
+            Menu.Section("Fast moving objects", listOf("Fast moving", "Always open")),
             Menu.Section("Help and about", listOf("Settings guide", "Check for updates", "Credits")),
             Menu.Section("Reset", listOf("Reset photo", "Reset video", "Reset everything"))
         ), fullScreen = true, searchable = true, closesMenu = { it.startsWith("App UI") || it.startsWith("Appearance") }) {
             settingsItems() + listOf<Pair<String, () -> Unit>>(
+                "Smart focus pull settings: ${SmartFocus.MODES[cfg.smartFocus.coerceIn(0, 3)]}" to { showFocusPullSheet() },
+                "Fast moving objects settings: ${cam.preMs() / 1000f} s look-back" to { showFastSheet() },
+                "Always open with Fast moving objects on: ${if (fastAlways()) "On" else "Off"}" to {
+                    getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("fast_always", !fastAlways()).apply()
+                    if (fastAlways() && !cfg.fastMovingObjects && cam.manualSensor) setFast(true)
+                },
                 "Lens names and IDs…" to { if (idle()) LensManagerDialog.show(this) { old, new -> onLensesChanged(old, new) } },
                 "Ultra HDR gain map: ${if (cam.gainMapOn) "On" else "Off"}" to {
                     if (Build.VERSION.SDK_INT < 34) toast("Ultra HDR needs Android 14 or later")
@@ -5255,7 +5348,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         tTorch.alpha = if (flashBlocked) 0.45f else 1f
         ((tFast.parent as? View)?.takeIf { it !== (tTorch.parent) } ?: tFast).visibility = if (photo) View.VISIBLE else View.GONE
         setActive(tFast, cfg.fastMovingObjects)
-        tFast.text = iconText(R.drawable.ic_fast, if (cfg.fastMovingObjects && cam.preShots() > 1) "×${cam.preShots()}" else "")
+        tFast.text = iconText(R.drawable.ic_fast, "")
         ((tHdr.parent as? View) ?: tHdr).visibility = if (photo) View.VISIBLE else View.GONE
         setActive(tHdr, cfg.photoFormat == 2 && cam.effMode() == 2)
         tHdr.alpha = if (cfg.photoFormat == 2 && cam.effMode() != 2) 0.55f else 1f
@@ -6588,20 +6681,23 @@ class MainActivity : Activity(), CameraController.Callbacks {
     private var lowStorage = false
 
     /** While recording: stops at 700 MB free, and warns after 5 seconds without sound. */
+    private var freeAt = -5000L
+    private var freeBytes = Long.MAX_VALUE
     private val recordGuard = object : Runnable {
         override fun run() {
             val now = SystemClock.elapsedRealtime()
             var silent = false
             if (::cam.isInitialized && cam.recording) {
-                if (StatFs(Environment.getExternalStorageDirectory().path).availableBytes <= 700_000_000L) {
+                if (now - freeAt >= 5000L) { freeAt = now; freeBytes = StatFs(Environment.getExternalStorageDirectory().path).availableBytes }
+                if (freeBytes <= 700_000_000L) {
                     cam.stopRecording()
                     toast("Recording stopped: only 700 MB of storage left")
                 } else if (cfg.mode == 0 && cfg.micId != NO_MIC && cfg.fps <= 60) {
                     levelPct()
                     silent = now - lastSoundAt > 5000
                 }
-            } else lastSoundAt = now
-            val low = ::cam.isInitialized && cam.recording && StatFs(Environment.getExternalStorageDirectory().path).availableBytes <= 1_500_000_000L
+            } else { lastSoundAt = now; freeAt = -5000L }
+            val low = ::cam.isInitialized && cam.recording && freeBytes <= 1_500_000_000L
             if (silent != silentMic || low != lowStorage) { silentMic = silent; lowStorage = low; updateAudioAlert() }
             ui.postDelayed(this, 500)
         }

@@ -152,9 +152,34 @@ object SoundStudio {
                 line.addView(Ui.text(a, if (now.enabled) "On: your settings shape the recording" else "Off: audio is recorded untouched", 14f, Ui.TEXT, lineSpacing = 1.2f), LinearLayout.LayoutParams(0, -2, 1f))
                 line.addView(Fx.Toggle(a, now.enabled) { on -> save(a, settings.copy(enabled = on)); redraw() })
                 head.addView(line)
+                head.addView(Ui.text(a, "Reset all sound settings", 14f, Ui.ACCENT, bold = true).apply {
+                    gravity = Gravity.CENTER
+                    minimumHeight = dp(44)
+                    background = Ui.surface(a, Ui.TILE, 20f, Ui.STROKE)
+                    setOnClickListener {
+                        save(a, AudioSettings())
+                        if (stereo) inputRows().firstOrNull { it.first.startsWith("Channels") }?.second?.invoke()
+                        redraw()
+                    }
+                    Ui.pressFx(this)
+                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
 
                 val inputs = section("Input")
-                inputRows().forEach { (label, action) -> inputs.addView(FullPage.row(a, label, action)) }
+                val all = inputRows()
+                val channels = all.firstOrNull { it.first.startsWith("Channels") }
+                all.filter { it !== channels }.forEach { (label, action) -> inputs.addView(FullPage.row(a, label, action)) }
+                inputs.addView(FullPage.text(a, "Channels (stereo needs a mic with two channels)", 13f).apply { setPadding(0, dp(8), 0, dp(6)) })
+                val pair = LinearLayout(a)
+                listOf("Mono" to false, "Stereo" to true).forEach { (name, two) ->
+                    pair.addView(Ui.text(a, name, 14f, if (stereo == two) Ui.ON_ACCENT else Ui.TEXT, bold = true).apply {
+                        gravity = Gravity.CENTER
+                        minimumHeight = dp(44)
+                        background = Ui.surface(a, if (stereo == two) Ui.ACCENT else Ui.TILE, 20f)
+                        setOnClickListener { if (stereo != two) channels?.second?.invoke(); redraw() }
+                        Ui.pressFx(this)
+                    }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
+                }
+                inputs.addView(pair)
 
                 val tone = section("Tone")
                 val chips = LinearLayout(a)
@@ -200,7 +225,6 @@ object SoundStudio {
                 choices(clean, "Compressor: evens out quiet and loud sounds", listOf("Off", "Light", "Medium", "Strong"), listOf(0, 1, 2, 3), now.compressor) {
                     save(a, settings.copy(enabled = true, compressor = it))
                 }
-                rows.addView(FullPage.row(a, "Reset sound settings") { save(a, AudioSettings()); redraw() })
                 if (animateAll) Fx.stagger(rows, 70)
             }
             // rebuilding while a touch is still being handled crashes, so redraws wait for the next frame

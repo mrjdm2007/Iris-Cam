@@ -146,16 +146,20 @@ class ZslBuffer(
         val vBuf = v.buffer.duplicate()
         val uBuf = u.buffer.duplicate()
         val half = width / 2
-        val vRow = ByteArray((half - 1) * v.pixelStride + 1)
-        val uRow = ByteArray((half - 1) * u.pixelStride + 1)
+        val vStep = v.pixelStride // read once: each lookup is a call into the camera image
+        val uStep = u.pixelStride
+        val vStride = v.rowStride
+        val uStride = u.rowStride
+        val vRow = ByteArray((half - 1) * vStep + 1)
+        val uRow = ByteArray((half - 1) * uStep + 1)
         for (row in 0 until height / 2) {
-            vBuf.position(row * v.rowStride)
+            vBuf.position(row * vStride)
             vBuf.get(vRow)
-            uBuf.position(row * u.rowStride)
+            uBuf.position(row * uStride)
             uBuf.get(uRow)
             for (col in 0 until half) {
-                out[at++] = vRow[col * v.pixelStride]
-                out[at++] = uRow[col * u.pixelStride]
+                out[at++] = vRow[col * vStep]
+                out[at++] = uRow[col * uStep]
             }
         }
         return Frame(out, width, height)

@@ -70,6 +70,7 @@ class AudioTap(
     private fun loop(r: AudioRecord) {
         val buf = ByteArray(2048)
         val pcm = ShortArray(1024)
+        val view = java.nio.ByteBuffer.wrap(buf).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer() // made once
         while (run) {
             val n = try {
                 r.read(buf, 0, buf.size)
@@ -80,7 +81,7 @@ class AudioTap(
             if (n == 0) continue
             val settings = SoundStudio.settings
             if (settings.enabled) {
-                val view = java.nio.ByteBuffer.wrap(buf, 0, n).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                view.clear()
                 view.get(pcm, 0, n / 2)
                 dsp.process(settings, pcm, n / 2)
                 view.clear()

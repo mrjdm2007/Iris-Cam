@@ -332,7 +332,7 @@ object BlurPreviewPage {
             override fun run() {
                 if (!open) return
                 if (!alive()) { dlg.dismiss(); return }
-                ui.postDelayed(this, 50L)
+                ui.postDelayed(this, 66L)
                 if (painting.get() || !tv.isAvailable) return
                 runCatching { PreviewGrab.fill(tv, input) }.onFailure { return }
                 val now = android.os.SystemClock.elapsedRealtime()

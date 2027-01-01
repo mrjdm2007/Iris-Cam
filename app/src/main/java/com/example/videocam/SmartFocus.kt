@@ -56,6 +56,8 @@ class SmartFocus(
     private var lastScan = 0L
     private var lastSeen = 0L
     private var pull: Runnable? = null
+    private var progress: View? = null // bar on the chosen card, filled while focus travels
+    private fun prefs() = ctx.getSharedPreferences("iris_ui", Context.MODE_PRIVATE)
     private var pulling = false
     private var sent = -1f
     /** Remembers how far the user's slider correction was from the estimate, per target. */
@@ -80,6 +82,17 @@ class SmartFocus(
     fun remote() = org.json.JSONArray().also { a -> targets.forEach { a.put(org.json.JSONObject().put("id", it.id).put("label", it.label).put("on", it.id == selected)) } }
     fun pick(id: Int) { targets.firstOrNull { it.id == id }?.let { select(it) } }
 
+    /** 2 when Android reports the phone as throttling, so face scans run half as often. */
+    private var heatValue = 1L
+    private var heatAt = -5000L
+    private fun heat(): Long {
+        val now = SystemClock.elapsedRealtime()
+        if (now - heatAt >= 5000L) { heatAt = now; heatValue = readHeat() }
+        return heatValue
+    }
+    private fun readHeat(): Long = if (android.os.Build.VERSION.SDK_INT >= 29 &&
+        (ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus >= android.os.PowerManager.THERMAL_STATUS_MODERATE) 2L else 1L
+
     /** Called from the UI loop. */
     fun tick() {
         val mode = cfg().smartFocus
@@ -97,7 +110,7 @@ class SmartFocus(
         }
         place()
         val now = SystemClock.elapsedRealtime()
-        if (busy || pulling || now - lastScan < (if (now - stillSince > 3000L) 800L else if (wantTrack) 250L else 500L)) return
+        if (busy || pulling || now - lastScan < (if (now - stillSince > 3000L) 800L else if (wantTrack) 250L else 500L) * heat()) return
         lastScan = now
         val w = 640
         val h = (w * tv.height / tv.width).coerceAtLeast(2)
@@ -189,10 +202,12 @@ class SmartFocus(
                 }
                 if (n < m.width * m.height / 16 / 50) publish(emptyList()) else {
                     val box = Rect(l * bmp.width / m.width, t * bmp.height / m.height, (r + 1) * bmp.width / m.width, (b + 1) * bmp.height / m.height)
+                    val old = targets.firstOrNull { it.id == 1_000_000 }
+                    val stale = old == null || SystemClock.elapsedRealtime() - old.thumbAt >= 4000L
                     publish(listOf(
                         Target(1_000_000, "Subject", box.exactCenterX() / bmp.width, box.exactCenterY() / bmp.height,
-                            box.width().toFloat() / bmp.width, box.height().toFloat() / bmp.height, false, crop(bmp, box)),
-                        Target(LANDSCAPE, "Landscape", 0.5f, 0.3f, 0f, 0f, false, Bitmap.createScaledBitmap(bmp, 192, 192 * bmp.height / bmp.width, true))
+                            box.width().toFloat() / bmp.width, box.height().toFloat() / bmp.height, false, if (stale) crop(bmp, box) else null),
+                        Target(LANDSCAPE, "Landscape", 0.5f, 0.3f, 0f, 0f, false, if (stale) Bitmap.createScaledBitmap(bmp, 192, 192 * bmp.height / bmp.width, true) else null)
                     ))
                 }
                 busy = false
@@ -226,7 +241,7 @@ class SmartFocus(
         targets = list
         render()
         // Focus the first choice automatically (largest face, or the subject).
-        if (selected == NONE || list.none { it.id == selected }) {
+        if (prefs().getBoolean("pull_auto", true) && (selected == NONE || list.none { it.id == selected })) {
             val first = list.filter { it.face }.maxByOrNull { it.w * it.h } ?: list.first()
             select(first)
         }
@@ -237,27 +252,44 @@ class SmartFocus(
         if (key == shown) return
         shown = key
         column.removeAllViews()
+        progress = null
         targets.forEach { t ->
+            val on = t.id == selected
             val box = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(4), dp(4), dp(4), dp(4))
-                background = GradientDrawable().apply {
-                    setColor(0xE6211F26.toInt()); cornerRadius = dp(10).toFloat()
-                    setStroke(dp(if (t.id == selected) 3 else 1), if (t.id == selected) Color.GREEN else 0x66FFFFFF)
-                }
-                setOnClickListener { select(t) }
+                background = Ui.surface(ctx, 0xE6141318.toInt(), 16f, if (on) Ui.ACCENT else 0x55FFFFFF)
+                contentDescription = "Focus on ${t.label}"
+                setOnClickListener { performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); select(t) }
+                Ui.pressFx(this)
             }
-            box.addView(ImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setImageBitmap(t.thumb) }, LinearLayout.LayoutParams(dp(64), dp(44)))
-            box.addView(TextView(ctx).apply { text = t.label; textSize = 10f; setTextColor(Color.WHITE); gravity = Gravity.CENTER })
-            column.addView(box, LinearLayout.LayoutParams(dp(72), LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) })
+            box.addView(ImageView(ctx).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setImageBitmap(t.thumb)
+                background = Ui.surface(ctx, Ui.TILE, 12f)
+                clipToOutline = true
+            }, LinearLayout.LayoutParams(dp(64), dp(48)))
+            box.addView(Ui.text(ctx, t.label, 11f, if (on) Ui.ON_ACCENT else Color.WHITE, bold = true).apply {
+                gravity = Gravity.CENTER
+                if (on) background = Ui.surface(ctx, Ui.ACCENT, 10f)
+            }, LinearLayout.LayoutParams(dp(64), LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3) })
+            if (on) {
+                val bar = View(ctx).apply { setBackgroundColor(Ui.ACCENT); pivotX = 0f }
+                box.addView(bar, LinearLayout.LayoutParams(dp(64), dp(3)).apply { topMargin = dp(3) })
+                progress = bar
+            }
+            column.addView(box, LinearLayout.LayoutParams(dp(72), LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
         }
         column.visibility = if (targets.isEmpty()) View.GONE else View.VISIBLE
         column.bringToFront()
     }
 
+    private val sliderAt = IntArray(2)
+    private val hostAt = IntArray(2)
+
     /** Sit just left of the focus slider, wherever the layout has put it. */
     private fun place() {
-        val s = IntArray(2); val h = IntArray(2)
+        val s = sliderAt; val h = hostAt
         slider.getLocationInWindow(s); host.getLocationInWindow(h)
         column.x = (s[0] - h[0] - column.width - dp(6)).coerceAtLeast(0).toFloat()
         column.y = (s[1] - h[1] + (slider.height - column.height) / 2).coerceAtLeast(0).toFloat()
@@ -297,7 +329,9 @@ class SmartFocus(
             override fun run() {
                 if (!cam.manualFocus || abs(cam.focusFraction - sent) > 0.002f) { pulling = false; return } // taken over by hand
                 val p = ((SystemClock.elapsedRealtime() - start) / ms).coerceIn(0f, 1f)
-                cam.setFocus((from + (to - from) * p * p * (3 - 2 * p)) / cam.focusRangeDiopters)
+                val eased = when (prefs().getInt("pull_curve", 0)) { 1 -> p; 2 -> 1f - (1f - p) * (1f - p) * (1f - p); else -> p * p * (3 - 2 * p) }
+                cam.setFocus((from + (to - from) * eased) / cam.focusRangeDiopters)
+                progress?.scaleX = p
                 sent = cam.focusFraction
                 if (p < 1f) handler.postDelayed(this, 33L)
                 else if (t.face) { pulling = false; aim(t) }

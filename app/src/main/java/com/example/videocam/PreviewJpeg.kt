@@ -44,7 +44,8 @@ class PreviewJpeg(private val tv: TextureView, private val shape: () -> Pair<Int
         pack.execute {
             var bytes: ByteArray? = null
             try {
-                val out = ByteArrayOutputStream(250_000)
+                val out = streams.get() ?: ByteArrayOutputStream(250_000).also { streams.set(it) }
+                out.reset()
                 turned(picture, turn).compress(Bitmap.CompressFormat.JPEG, quality, out)
                 bytes = out.toByteArray()
             } catch (_: Throwable) {
@@ -57,6 +58,8 @@ class PreviewJpeg(private val tv: TextureView, private val shape: () -> Pair<Int
         }
         return true
     }
+
+    private val streams = ThreadLocal<ByteArrayOutputStream>()
 
     private fun turned(src: Bitmap, degrees: Float): Bitmap {
         if (degrees == 0f) return src

@@ -78,15 +78,22 @@ class HistogramView(ctx: Context) : View(ctx) {
         }
         // slight smoothing over time so the shape does not flicker
         var peak = 1f
+        var moved = 0f
         for (i in 0 until bins) {
-            hist[i] = hist[i] * 0.4f + tmp[i] * 0.6f
+            val next = hist[i] * 0.4f + tmp[i] * 0.6f
+            moved = maxOf(moved, kotlin.math.abs(next - hist[i]))
+            hist[i] = next
         }
         // a few huge end bins (pure black / clipped white) would flatten everything else: scale to the 2nd highest
-        val sorted = hist.sortedDescending()
-        peak = maxOf(1f, sorted.getOrElse(1) { sorted[0] })
+        var first = 0f
+        var second = 0f
+        for (v in hist) if (v > first) { second = first; first = v } else if (v > second) second = v
+        peak = maxOf(1f, second)
         for (i in 0 until bins) hist[i] = minOf(hist[i], peak * 1.25f)
         scale = peak * 1.25f
-        clipping = tmp[bins - 1] > count * 0.02f
+        val clipped = tmp[bins - 1] > count * 0.02f
+        if (moved < scale * 0.01f && clipped == clipping) return // less than 1% of the height
+        clipping = clipped
         invalidate()
     }
 

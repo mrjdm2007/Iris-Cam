@@ -42,6 +42,7 @@ class LoadMeter(context: Context) : View(context) {
     private val fill = Path()
     private val shaders = HashMap<Int, Shader>()
 
+    private val SHRINK = 0.8f
     private var tiles = 15 // bit per tile: CPU, GPU, RAM, TEMP
     private var graphs = true
 
@@ -64,15 +65,18 @@ class LoadMeter(context: Context) : View(context) {
             if (first) h.fill(v) else { System.arraycopy(h, 1, h, 0, points); h[points] = v }
         }
         contentDescription = next.joinToString { "${it.name} ${it.value} ${it.unit}" }
-        anim.start()
+        if (graphs) anim.start() else invalidate() // nothing slides without graphs
     }
 
-    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension((Integer.bitCount(tiles) * 47 * d + 6 * d).toInt(), ((if (graphs) 46 else 33) * d).toInt())
+    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(((Integer.bitCount(tiles) * 47 * d + 6 * d) * SHRINK).toInt(), ((if (graphs) 46 else 33) * d * SHRINK).toInt())
 
     override fun onDraw(c: Canvas) {
         val r = 13 * d
-        c.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, back)
-        c.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, rim)
+        c.scale(SHRINK, SHRINK)
+        val height = this.height / SHRINK // draw in full-size units
+        val width = this.width / SHRINK
+        c.drawRoundRect(0f, 0f, width, height, r, r, back)
+        c.drawRoundRect(0f, 0f, width, height, r, r, rim)
         var slot = 0
         items.forEachIndexed { i, m ->
             if (i >= history.size || tiles and (1 shl i) == 0) return@forEachIndexed

@@ -2670,8 +2670,8 @@ class CameraController(
     }
 
     private fun prePrefs() = tv.context.getSharedPreferences("iris_ui", Context.MODE_PRIVATE)
-    fun preShots(): Int = prePrefs().getInt("pre_shots", 1).coerceIn(1, 8)
-    fun preMs(): Int = prePrefs().getInt("pre_ms", 300).coerceIn(100, 600)
+    fun preShots(): Int = preMs() / 100 // one photo for every 0.1 s looked back
+    fun preMs(): Int = prePrefs().getInt("pre_ms", 100).coerceIn(100, 600)
 
     /** Frames of the last press still waiting to be saved, one after another. */
     private val preQueue = java.util.concurrent.ConcurrentLinkedQueue<() -> ZslBuffer.Frame?>()
@@ -2695,19 +2695,18 @@ class CameraController(
     }
 
     /**
-     * Fast moving objects exposure for [light] (ISO x nanoseconds): ISO stays at 800 and the shutter is as short as
-     * the scene allows. At the sensor's shortest shutter, ISO drops below 800. In dim light the shutter stops at
+     * Fast moving objects exposure for [light] (ISO x nanoseconds): ISO stays between 400 and 800 and the shutter is as short as
+     * the scene allows. ISO never goes below 400. In dim light the shutter stops at
      * 1/250 s and ISO rises to [maxIso]. The shutter is never slower than 1/250 s.
      */
     private fun fastExposure(light: Double, er: Range<Long>, maxIso: Int): Pair<Int, Long> {
-        val top = min(maxIso, isoRange.upper).coerceAtLeast(isoRange.lower)
-        val working = 800.coerceIn(isoRange.lower, top)
-        val slowest = 4_000_000L.coerceIn(er.lower, er.upper)
-        // 1/2000 s freezes fast movement. With light to spare, lower the ISO first (much cleaner) before going shorter.
-        val quick = 500_000L.coerceIn(er.lower, slowest)
-        val base = (light / quick).roundToInt().coerceIn(isoRange.lower, working)
-        val exp = (light / base).toLong().coerceIn(er.lower, slowest)
-        val iso = (light / exp).roundToInt().coerceIn(isoRange.lower, top)
+        val limit = prePrefs().getInt("fast_max_iso", 3200)
+        val top = minOf(maxIso, limit, isoRange.upper).coerceAtLeast(isoRange.lower)
+        val floor = 400.coerceIn(isoRange.lower, top) // never below ISO 400 in this mode
+        val slowest = 4_000_000L.coerceIn(er.lower, er.upper) // 1/250 s
+        // 1/250 s at ISO 400 or above. Only a scene too bright for that gets a faster shutter, to avoid blown photos.
+        val exp = (light / floor).toLong().coerceIn(er.lower, slowest)
+        val iso = (light / exp).roundToInt().coerceIn(floor, top)
         return iso to exp
     }
 
@@ -3061,7 +3060,10 @@ class CameraController(
                     if (claimed.isEmpty()) {
                         ui.onMessage("No frame yet: press again")
                         finishBusy()
-                    } else savePreFrame(allowHighIso)
+                    } else {
+                        if (claimed.size > 1) ui.onMessage("Saving ${claimed.size} photos")
+                        savePreFrame(allowHighIso)
+                    }
                 }
             }
             return
@@ -3382,7 +3384,7 @@ class CameraController(
             if (exp > limit) {
                 // same brightness with the shorter shutter: ISO takes up the difference
                 val iso = (b.get(CaptureRequest.SENSOR_SENSITIVITY) ?: 800).toDouble() * exp / limit
-                b.set(CaptureRequest.SENSOR_SENSITIVITY, iso.roundToInt().coerceIn(isoRange.lower, isoRange.upper))
+                b.set(CaptureRequest.SENSOR_SENSITIVITY, iso.roundToInt().coerceIn(400.coerceIn(isoRange.lower, isoRange.upper), isoRange.upper))
                 b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, limit)
                 b.set(CaptureRequest.SENSOR_FRAME_DURATION, limit)
             }

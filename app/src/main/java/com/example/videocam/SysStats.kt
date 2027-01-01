@@ -1,6 +1,5 @@
 package com.example.videocam
 
-import android.app.ActivityManager
 import android.content.Context
 import android.os.Process
 import android.os.SystemClock
@@ -43,7 +42,9 @@ object SysStats {
     private var gpuNode: String? = null
     private var gpuScanned = false
 
-    private fun firstInt(text: String): Int? = Regex("\\d+").find(text)?.value?.toIntOrNull()
+    private val digits = Regex("\\d+")
+    private val spaces = Regex("\\s+")
+    private fun firstInt(text: String): Int? = digits.find(text)?.value?.toIntOrNull()
 
     private fun readGpuNode(): Int? {
         if (!gpuScanned) {
@@ -58,7 +59,7 @@ object SysStats {
         if (!procStatOk) return null
         return try {
             val line = File("/proc/stat").bufferedReader().use { it.readLine() } ?: return null
-            val p = line.trim().split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }
+            val p = line.trim().split(spaces).drop(1).mapNotNull { it.toLongOrNull() }
             if (p.size < 5) { procStatOk = false; return null }
             val idle = p[3] + p.getOrElse(4) { 0L }
             val total = p.sum()
@@ -97,8 +98,6 @@ object SysStats {
         }
         lastWall = wall
         lastProc = proc
-        val mi = ActivityManager.MemoryInfo()
-        (ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(mi)
         if (android.os.SystemClock.elapsedRealtime() - ramAt >= 5000L) {
             ramAt = android.os.SystemClock.elapsedRealtime()
             val m = android.os.Debug.MemoryInfo()
@@ -106,8 +105,8 @@ object SysStats {
             ram = m.totalPss / 1024
             fun part(k: String) = (m.getMemoryStat("summary.$k")?.toIntOrNull() ?: 0) / 1024
             ramParts = "(java ${part("java-heap")} · native ${part("native-heap")} · gfx ${part("graphics")})"
+            val bat = ctx.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+            temp = (bat?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10f
         }
-        val bat = ctx.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
-        temp = (bat?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10f
     }
 }

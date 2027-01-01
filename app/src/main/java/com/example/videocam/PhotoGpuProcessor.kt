@@ -147,14 +147,18 @@ internal object PhotoGpuProcessor {
                 vec3 rc = original.rgb;
                 float rl = dot(rc, vec3(0.2126, 0.7152, 0.0722));
                 float rn = rl;
-                float kn = uRadius < 1.5 ? 0.65 : 0.55;
+                float kn = uRadius < 1.5 ? 0.68 : 0.56;
+                float ra = uRadius < 1.5 ? 0.10 : 0.20;
                 if (rl > kn) {
                     float rx = (rl - kn) / (1.0 - kn);
-                    float ry = uRadius < 1.5 ? rx / (1.0 + 0.5 * rx) : 1.0 - exp(-rx);
-                    rn = kn + (1.0 - kn) * ry;
+                    rn = kn + (1.0 - kn) * rx / (1.0 + ra * rx);
                 }
                 if (uRadius > 1.5 && rl < 0.1) { rn = rl * (0.88 + 0.12 * smoothstep(0.0, 0.1, rl)); }
-                gl_FragColor = vec4(rc * (rn / max(rl, 0.0001)), original.a);
+                vec3 ro = rc * (rn / max(rl, 0.0001));
+                ro = mix(vec3(rn), ro, 1.0 - 0.25 * smoothstep(0.8, 1.0, rn));
+                float rm = max(ro.r, max(ro.g, ro.b));
+                if (rm > 1.0 && rm > rn) { ro = vec3(rn) + (ro - vec3(rn)) * ((1.0 - min(rn, 1.0)) / (rm - rn)); }
+                gl_FragColor = vec4(ro, original.a);
             } else if (uMode == 11) {
                 // chroma-only bilateral: Cb/Cr smoothed along edges, luminance untouched (uDenoise = strength 0..1)
                 float yc = dot(original.rgb, vec3(0.299, 0.587, 0.114));

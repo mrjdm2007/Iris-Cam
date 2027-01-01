@@ -66,9 +66,14 @@ class VerticalSlider(ctx: Context) : View(ctx) {
     private fun yFor(f: Float) = pad + f * (height - 2 * pad)
 
     fun setFraction(f: Float) {
-        fraction = f.coerceIn(0f, 1f)
+        val next = f.coerceIn(0f, 1f)
+        if (next == fraction && nearDiopters == drawnNear) return // autofocus reports 4 times a second, mostly unchanged
+        fraction = next
+        drawnNear = nearDiopters
         invalidate()
     }
+
+    private var drawnNear = -1f
 
     override fun onDraw(canvas: Canvas) {
         val cx = width / 2f - 3 * density // a little left of centre so the tick labels fit
