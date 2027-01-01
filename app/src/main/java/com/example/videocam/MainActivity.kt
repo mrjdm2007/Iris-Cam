@@ -3770,8 +3770,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
             BlurPreviewPage.show(
                 this, tv, eyeOn, cam.lastEye() ?: floatArrayOf(0.5f, 0.4f), sliders,
                 { if (eyeOn) PhotoEyeBlur.amount / 2f else if (cfg.portraitSmart) 1f else bar.progress / 100f },
-                { activityResumed }
-            ) { pageOpen = false; refresh() }
+                { activityResumed },
+                { pageOpen = false; refresh() }
+            )
             if (!tv.isAvailable) pageOpen = false
         }
         refresh()
