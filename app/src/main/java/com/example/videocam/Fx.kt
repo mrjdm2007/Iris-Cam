@@ -63,8 +63,8 @@ object Fx {
                 Haptics.tick(this@Toggle)
                 slide?.cancel()
                 slide = ValueAnimator.ofFloat(at, if (on) 1f else 0f).apply {
-                    duration = 240
-                    interpolator = android.view.animation.DecelerateInterpolator(1.8f)
+                    duration = 380
+                    interpolator = android.view.animation.PathInterpolator(0.34f, 1.4f, 0.44f, 1f) // lands with a small spring
                     addUpdateListener { at = it.animatedValue as Float; invalidate() }
                     start()
                 }
@@ -98,12 +98,29 @@ object Fx {
             val w = width.toFloat()
             val h = height.toFloat()
             val gap = h * 0.09f
-            val knob = w * (0.56f + 0.09f * stretch)
-            paint.color = colours.evaluate(at, 0xFF48484A.toInt(), Ui.FILL) as Int
+            val t = at.coerceIn(0f, 1f)
+            val travel = 4f * t * (1f - t) // 0 at the ends, 1 half way: the knob stretches while it moves
+            val over = maxOf(at - 1f, -at, 0f) // spring overshoot squashes the knob against the end
+            val knob = w * (0.52f + 0.09f * stretch + 0.16f * travel - over * 0.6f)
+            paint.color = colours.evaluate(t, 0xFF48484A.toInt(), Ui.FILL) as Int
             c.drawRoundRect(0f, 0f, w, h, h / 2, h / 2, paint)
             paint.color = 0xFFFFFFFF.toInt()
-            val x = gap + at * (w - knob - gap * 2)
+            val x = gap + t * (w - knob - gap * 2)
             c.drawRoundRect(x, gap, x + knob, h - gap, h / 2, h / 2, paint)
+            // a tick draws itself inside the knob as the switch turns on
+            if (t > 0.02f) {
+                paint.color = Ui.FILL
+                paint.alpha = (255 * t).toInt()
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = h * 0.09f
+                paint.strokeCap = Paint.Cap.ROUND
+                val cx = x + knob / 2f
+                val s = h * 0.16f * t
+                c.drawLine(cx - s, h / 2f, cx - s * 0.3f, h / 2f + s * 0.7f, paint)
+                c.drawLine(cx - s * 0.3f, h / 2f + s * 0.7f, cx + s, h / 2f - s * 0.6f, paint)
+                paint.style = Paint.Style.FILL
+                paint.alpha = 255
+            }
         }
     }
 }

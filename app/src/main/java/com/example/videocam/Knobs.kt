@@ -90,7 +90,7 @@ open class KnobDrawable(
 
 /** Referenced by name from res/drawable/seek_thumb.xml and switch_thumb.xml. */
 class SeekKnob : KnobDrawable(34, 26, 26, 18, 31, 22)
-class SwitchKnob : KnobDrawable(30, 26, 26, 22, 29, 22)
+class SwitchKnob : KnobDrawable(34, 26, 26, 22, 33, 21)
 
 private const val OFF_GREY = 0xFF48484A.toInt()
 private const val DEAD_GREY = 0xFF55555A.toInt()

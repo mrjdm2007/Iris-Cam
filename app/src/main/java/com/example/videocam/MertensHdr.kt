@@ -160,6 +160,9 @@ object MertensHdr {
         val sources = jpegs.map { JpegSource(it, fw, fh) }
         try {
             // frames stay as JPEG and are decoded a strip at a time: whole decodes cost width x height x 4 bytes each
+            // One whole decode per frame is much faster than strip-by-strip region decodes (each strip walks past every row above it).
+            // Only when the frames fit comfortably in memory; otherwise the strip path below keeps RAM low.
+            if (sources.size.toLong() * fw * fh * 4L <= (220L shl 20)) Perf.parallelFor(sources.size) { sources[it].preload() }
             val srcArr = Array<MertensSource>(sources.size) { sources[it] }
             // the blend of the full-size frames runs on the GPU; the CPU loop is the fallback if the GPU can't do it
             val onGpu = MertensGpuPyr.render(srcArr, prep, rot, out) || MertensGpu.render(srcArr, prep, rot, out)

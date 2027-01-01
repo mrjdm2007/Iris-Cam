@@ -78,11 +78,11 @@ class PortraitVideoSegmenter(
     /** True when every worker is still busy with an earlier frame. */
     override val isBusy: Boolean get() = pool.all { it.busy }
 
-    /** Takes ownership of [bitmap] (recycled when the model is done with it). */
+    /** Takes ownership of [bitmap]: it goes back to [MlFramePool] when the model is done with it. */
     override fun submit(bitmap: Bitmap, tag: Any?) {
         val worker = pool.firstOrNull { !it.busy }
         if (worker == null || closed) {
-            bitmap.recycle()
+            MlFramePool.give(bitmap)
             return
         }
         worker.busy = true
@@ -108,7 +108,7 @@ class PortraitVideoSegmenter(
                         }
                     }
                     .addOnCompleteListener(worker.exec) {
-                        bitmap.recycle()
+                        MlFramePool.give(bitmap)
                         worker.busy = false
                     }
             } else {
@@ -128,12 +128,12 @@ class PortraitVideoSegmenter(
                         }
                     }
                     .addOnCompleteListener(worker.exec) {
-                        bitmap.recycle()
+                        MlFramePool.give(bitmap)
                         worker.busy = false
                     }
             }
         } catch (_: Throwable) {
-            bitmap.recycle()
+            MlFramePool.give(bitmap)
             worker.busy = false
         }
     }
@@ -306,5 +306,22 @@ object MatteRefiner {
             out[i] = 0.35f * s + 0.65f * v
         }
         return out
+    }
+}
+
+/** A few reusable square frames for the segmentation passes, so the video pipeline doesn't allocate a bitmap per pass. */
+object MlFramePool {
+    private val free = ArrayList<Bitmap>()
+
+    fun take(size: Int): Bitmap = synchronized(this) {
+        val i = free.indexOfFirst { !it.isRecycled && it.width == size && it.height == size }
+        if (i >= 0) free.removeAt(i) else null
+    } ?: Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+
+    fun give(b: Bitmap) {
+        synchronized(this) {
+            if (!b.isRecycled && b.isMutable && free.size < 4) { free.add(b); return }
+        }
+        b.recycle()
     }
 }

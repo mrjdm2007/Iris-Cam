@@ -64,6 +64,13 @@ class GlVideoRecorder(
     private var lastAUs = -1L
     private var bytes = 0L
     private var splitFailed = false
+    private var splits = 0
+    private var pendingSince = 0L
+    /** True when a stop came right after a file split and the new file holds no frames (the earlier files are complete). */
+    @Volatile var tailEmpty = false
+        private set
+    /** Called when the microphone stops delivering sound; the video carries on without it. */
+    @Volatile var onAudioLost: ((String) -> Unit)? = null
     private var vDone = false
     private var aDone = true
     private var vThread: Thread? = null
@@ -202,6 +209,12 @@ class GlVideoRecorder(
                 try { m?.release() } catch (_: Exception) {}
                 throw IllegalStateException("no video frames")
             }
+            if (splits > 0 && bytes == 0L) { // stopped the instant a split began: the new file is empty, the earlier ones are fine
+                tailEmpty = true
+                try { m?.release() } catch (_: Exception) {}
+                muxStarted = false
+                throw IllegalStateException("empty last segment")
+            }
             muxStarted = false
         }
         m?.stop()
@@ -218,8 +231,12 @@ class GlVideoRecorder(
         try { aEnc?.release() } catch (_: Exception) {}
         try { vEnc.stop() } catch (_: Exception) {}
         try { vEnc.release() } catch (_: Exception) {}
-        try { muxer?.release() } catch (_: Exception) {}
-        muxer = null
+        synchronized(lock) {
+            try { if (muxStarted) muxer?.stop() } catch (_: Exception) {}
+            muxStarted = false
+            try { muxer?.release() } catch (_: Exception) {}
+            muxer = null
+        }
         audio = null
         aEnc = null
     }
@@ -244,11 +261,18 @@ class GlVideoRecorder(
     private fun writeVideo(buf: java.nio.ByteBuffer, info: MediaCodec.BufferInfo) {
         synchronized(lock) {
             if (!muxStarted) { // waiting for the audio format: keep the first frames instead of losing the opening key frame
-                if (pendingV.size < 240) {
+                if (pendingV.isEmpty()) pendingSince = SystemClock.elapsedRealtime()
+                // never wait for sound for long: start the file without it rather than dropping video
+                if (vFormat != null && needAudio && (pendingV.size >= 240 || SystemClock.elapsedRealtime() - pendingSince > 1500L)) {
+                    audioFailed = true
+                    startMuxerIfReady()
+                    onAudioLost?.invoke("Microphone did not start: recording without sound")
+                }
+                if (!muxStarted) {
                     val a = ByteArray(info.size); buf.get(a)
                     pendingV.add(Pair(a, MediaCodec.BufferInfo().also { it.set(0, info.size, info.presentationTimeUs, info.flags) }))
+                    return
                 }
-                return
             }
             val key = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
             if (baseUs < 0) baseUs = info.presentationTimeUs
@@ -265,7 +289,7 @@ class GlVideoRecorder(
 
     private fun writeAudio(buf: java.nio.ByteBuffer, info: MediaCodec.BufferInfo) {
         synchronized(lock) {
-            if (!muxStarted || baseUs < 0) return // audio before the first video frame is dropped
+            if (!muxStarted || baseUs < 0 || aTrack < 0 || audioFailed) return // audio before the first video frame is dropped
             var t = info.presentationTimeUs - baseUs
             if (t < 0) return
             if (t <= lastAUs) t = lastAUs + 1
@@ -287,9 +311,10 @@ class GlVideoRecorder(
             m.setOrientationHint(orientationHint)
             location?.let { try { m.setLocation(it.first, it.second) } catch (_: Exception) {} }
             vTrack = m.addTrack(vFormat!!)
-            if (needAudio && !audioFailed) aTrack = m.addTrack(aFormat!!)
+            aTrack = if (needAudio && !audioFailed) m.addTrack(aFormat!!) else -1
             m.start()
             muxer = m
+            splits++
             baseUs = keyUs
             lastVUs = -1L
             lastAUs = -1L
@@ -354,6 +379,7 @@ class GlVideoRecorder(
                         val ib = ae.getInputBuffer(ii)!!
                         ib.clear()
                         val n = ar.read(ib, minOf(ib.capacity(), 4096), AudioRecord.READ_BLOCKING)
+                        if (n < 0) throw IllegalStateException("microphone read error $n")
                         if (anchorNs == 0L) {
                             // first sample time on the monotonic clock, shared with the video frames
                             anchorNs = if (ar.getTimestamp(ts, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS)
@@ -408,11 +434,12 @@ class GlVideoRecorder(
                 }
             }
         } catch (e: Exception) {
-            // carry on without sound if the file hasn't started yet, so the video is not thrown away
+            // The video must never be lost to a microphone problem: carry on without sound, whether or not the file has started.
             synchronized(lock) {
-                if (!muxStarted) { audioFailed = true; startMuxerIfReady() }
+                audioFailed = true
+                if (!muxStarted) startMuxerIfReady()
             }
-            onError("Audio encoder: ${e.message}")
+            onAudioLost?.invoke("Microphone stopped (${e.message}): recording continues without sound")
         }
         aDone = true
     }

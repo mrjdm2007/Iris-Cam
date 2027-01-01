@@ -102,24 +102,27 @@ internal fun MainActivity.addCopyRow(parent: LinearLayout, title: String, value:
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(8), dp(5), dp(4), dp(5))
     }
-    val label = TextView(this).apply {
-        text = "$title\n$value"
-        setTextColor(Color.WHITE)
-        textSize = 12f
-        maxLines = 3
-        setPadding(0, 0, dp(8), 0)
-    }
+    row.background = Ui.rounded(this, Ui.CARD, 14f, Ui.STROKE)
+    val label = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    label.addView(Ui.text(this, title, 11f, Ui.MUTED))
+    label.addView(Ui.text(this, value, 13f, Ui.TEXT).apply { maxLines = 3; setPadding(0, dp(3), dp(8), 0) })
     row.addView(label, LinearLayout.LayoutParams(0, MainActivity.WRAP, 1f))
-    val copy = com.google.android.material.button.MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-        text = "Copy"
-        isAllCaps = false
-        textSize = 12f
-        cornerRadius = dp(12)
-        setOnClickListener { copyToClipboard(title, value) }
-    }
+    val copy = monitorChip("Copy", false) { copyToClipboard(title, value) }
     row.addView(copy, LinearLayout.LayoutParams(MainActivity.WRAP, MainActivity.WRAP))
-    parent.addView(row, LinearLayout.LayoutParams(MainActivity.MATCH, MainActivity.WRAP))
+    parent.addView(row, LinearLayout.LayoutParams(MainActivity.MATCH, MainActivity.WRAP).apply { topMargin = dp(8) })
 }
+
+/** A pill button in the app's style: filled with the accent when [primary], a tile otherwise. */
+internal fun MainActivity.monitorChip(label: String, primary: Boolean, onClick: () -> Unit): TextView =
+    Ui.text(this, label, 13f, if (primary) Ui.ON_ACCENT else Ui.TEXT, bold = primary).apply {
+        gravity = Gravity.CENTER
+        minHeight = dp(44)
+        setPadding(dp(16), dp(10), dp(16), dp(10))
+        background = Ui.surface(this@monitorChip, if (primary) Ui.ACCENT else Ui.TILE, 18f)
+        isClickable = true
+        setOnClickListener { onClick() }
+        Ui.pressable(this)
+    }
 
 internal fun MainActivity.showMonitorInfo() {
     val m = monitor ?: return
@@ -128,48 +131,83 @@ internal fun MainActivity.showMonitorInfo() {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(20), dp(8), dp(20), dp(4))
     }
-    TextView(this).apply {
-        text = "Open the link on a device on the same Wi-Fi and enter your PIN. If the browser warns about the certificate, choose Advanced, then Proceed."
-        setTextColor(Color.WHITE)
-        textSize = 13f
-    }.also { content.addView(it) }
+    fun gap(top: Int) = LinearLayout.LayoutParams(MainActivity.MATCH, MainActivity.WRAP).apply { topMargin = dp(top) }
+    fun card() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        setPadding(dp(16), dp(16), dp(16), dp(16))
+        background = Ui.rounded(this@showMonitorInfo, Ui.CARD, 22f, Ui.STROKE)
+    }
+
+    // status: a breathing dot so it is clear the camera is being shared
+    val status = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+    val dot = View(this).apply { background = Ui.rounded(this@showMonitorInfo, 0xFF4CD964.toInt(), 5f) }
+    status.addView(dot, LinearLayout.LayoutParams(dp(10), dp(10)).apply { rightMargin = dp(10) })
+    status.addView(Ui.text(this, if (ip != null) "Live on this Wi-Fi" else "Waiting for Wi-Fi", 15f, Ui.TEXT, bold = true))
+    if (Themes.speed != 0f) android.animation.ObjectAnimator.ofFloat(dot, View.ALPHA, 1f, 0.25f).apply {
+        duration = 800L
+        repeatCount = android.animation.ValueAnimator.INFINITE
+        repeatMode = android.animation.ValueAnimator.REVERSE
+        dot.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) { start() }
+            override fun onViewDetachedFromWindow(v: View) { cancel() }
+        })
+    }
+    content.addView(status, gap(4))
+
+    // the PIN, large: it is the thing typed on the other device
+    val pin = card()
+    pin.addView(Ui.text(this, "PIN", 11f, Ui.MUTED, bold = true, spacing = 0.2f))
+    val digits = LinearLayout(this).apply { gravity = Gravity.CENTER }
+    m.pin.toString().forEach { d ->
+        digits.addView(Ui.text(this, d.toString(), 28f, Ui.ACCENT, bold = true).apply {
+            gravity = Gravity.CENTER
+            background = Ui.rounded(this@showMonitorInfo, Ui.TILE, 14f, Ui.STROKE)
+        }, LinearLayout.LayoutParams(dp(48), dp(58)).apply { setMargins(dp(5), dp(10), dp(5), 0) })
+    }
+    pin.addView(digits)
+    content.addView(pin, gap(12))
+
     if (ip != null) {
-        Qr.encode("https://$ip:${m.port}/")?.let { code ->
-            val dot = 8
-            val img = android.graphics.Bitmap.createBitmap((Qr.SIZE + 8) * dot, (Qr.SIZE + 8) * dot, android.graphics.Bitmap.Config.RGB_565)
+        val url = "https://$ip:${m.port}/"
+        val scan = card()
+        Qr.encode(url)?.let { code ->
+            val size = 8
+            val img = android.graphics.Bitmap.createBitmap((Qr.SIZE + 4) * size, (Qr.SIZE + 4) * size, android.graphics.Bitmap.Config.RGB_565)
             for (y in 0 until img.height) for (x in 0 until img.width) {
-                val on = code.getOrNull(y / dot - 4)?.getOrNull(x / dot - 4) == true && x >= 4 * dot && y >= 4 * dot
+                val on = x >= 2 * size && y >= 2 * size && code.getOrNull(y / size - 2)?.getOrNull(x / size - 2) == true
                 img.setPixel(x, y, if (on) Color.BLACK else Color.WHITE)
             }
-            content.addView(ImageView(this).apply { setImageBitmap(img); adjustViewBounds = true; Fx.pop(this) },
-                LinearLayout.LayoutParams(Ui.dp(this, 160), Ui.dp(this, 160)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = Ui.dp(this@showMonitorInfo, 10) })
-            content.addView(TextView(this).apply { text = "Scan with any phone or tablet camera"; setTextColor(Color.WHITE); textSize = 12f; gravity = Gravity.CENTER })
-            content.addView(com.google.android.material.button.MaterialButton(this).apply {
-                text = "Copy URL"
-                setOnClickListener {
-                    getSystemService(android.content.ClipboardManager::class.java)
-                        .setPrimaryClip(android.content.ClipData.newPlainText("Iris Cam monitor", "https://$ip:${m.port}/"))
-                    toast("URL copied")
-                }
-            }, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
+            scan.addView(ImageView(this).apply {
+                setImageBitmap(img)
+                adjustViewBounds = true
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                background = Ui.rounded(this@showMonitorInfo, Color.WHITE, 18f)
+                Fx.pop(this)
+            }, LinearLayout.LayoutParams(dp(184), dp(184)))
         }
-        addCopyRow(content, "Laptop: just type this in the browser", "$ip:${MonitorServer.SHORT_PORT}")
-        content.addView(com.google.android.material.button.MaterialButton(this).apply {
-            text = "Send one-click link to laptop"
-            setOnClickListener {
-                val send = Intent(Intent.ACTION_SEND).setType("text/plain")
-                    .putExtra(Intent.EXTRA_TEXT, "https://$ip:${m.port}/#pin=${m.pin}")
-                startActivity(Intent.createChooser(send, "Send to laptop"))
-            }
-        })
+        scan.addView(Ui.text(this, "Scan with the other device's camera, then enter the PIN", 12f, Ui.MUTED).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, 0) })
+        content.addView(scan, gap(10))
+
+        val actions = LinearLayout(this)
+        actions.addView(monitorChip("Copy link", false) {
+            getSystemService(android.content.ClipboardManager::class.java)
+                .setPrimaryClip(android.content.ClipData.newPlainText("Iris Cam monitor", url))
+            toast("URL copied")
+        }, LinearLayout.LayoutParams(0, MainActivity.WRAP, 1f).apply { rightMargin = dp(8) })
+        actions.addView(monitorChip("Send to laptop", true) {
+            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "$url#pin=${m.pin}")
+            startActivity(Intent.createChooser(send, "Send to laptop"))
+        }, LinearLayout.LayoutParams(0, MainActivity.WRAP, 1f))
+        content.addView(actions, gap(10))
+
+        content.addView(Ui.sectionLabel(this, "Other ways to connect"))
+        addCopyRow(content, "Type this on a laptop", "$ip:${MonitorServer.SHORT_PORT}")
         addCopyRow(content, "Permanent link", "https://${MdnsName.HOST}:${m.port}/")
-        addCopyRow(content, "Backup link (this network)", "https://$ip:${m.port}/")
+        addCopyRow(content, "Backup link (this network)", url)
+        content.addView(Ui.text(this, "If the browser warns about the certificate, choose Advanced, then Proceed.", 12f, Ui.MUTED, lineSpacing = 1.15f), gap(12))
     } else {
-        TextView(this).apply {
-            text = "Wi-Fi address unavailable. Connect both devices to the same network."
-            setTextColor(Color.LTGRAY)
-            textSize = 12f
-        }.also { content.addView(it) }
+        content.addView(Ui.text(this, "Wi-Fi address unavailable. Connect both devices to the same network.", 13f, Ui.BODY), gap(12))
     }
     MaterialAlertDialogBuilder(this)
         .setTitle("Laptop camera monitor")
@@ -350,6 +388,10 @@ internal fun MainActivity.monitorPin() = getSharedPreferences("iris_ui", Context
 internal fun MainActivity.askMonitorPin(then: () -> Unit) {
     val input = android.widget.EditText(this).apply {
         hint = "4 digits"
+        setTextColor(Ui.TEXT)
+        setHintTextColor(Ui.MUTED)
+        background = Ui.rounded(this@askMonitorPin, Ui.TILE, 14f, Ui.STROKE)
+        setPadding(dp(14), dp(12), dp(14), dp(12))
         inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
         filters = arrayOf(android.text.InputFilter.LengthFilter(4))
     }
@@ -424,7 +466,17 @@ internal fun MainActivity.grabMonitorFrame(m: MonitorServer) {
 }
 
 internal fun MainActivity.newMonitorHost(): MonitorServer.Host = object : MonitorServer.Host {
-    override fun page(): ByteArray = assets.open("monitor.html").use { it.readBytes() }
+    override fun page(): ByteArray {
+        var html = assets.open("monitor.html").use { String(it.readBytes(), Charsets.UTF_8) }
+        // The page was drawn with the default dark palette: give it the colours of the theme chosen in the app.
+        fun hex(c: Int) = "#%06X".format(c and 0xFFFFFF)
+        val swaps = listOf(
+            "#0B0B0C" to Ui.BG, "#111112" to Ui.BAR, "#161618" to Ui.CARD, "#222225" to Ui.TILE,
+            "#2C2C2F" to Ui.STROKE, "#F2B445" to Ui.ACCENT, "#1B1300" to Ui.ON_ACCENT, "#929296" to Ui.MUTED
+        )
+        for ((from, to) in swaps) html = html.replace(Regex(Regex.escape(from), RegexOption.IGNORE_CASE), hex(to))
+        return html.toByteArray(Charsets.UTF_8)
+    }
 
     override fun asset(name: String): ByteArray? = try {
         if (name.startsWith("lighting/lt") && name.endsWith(".jpg") && !name.contains("..")) assets.open(name).use { it.readBytes() } else null
