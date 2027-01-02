@@ -28,7 +28,14 @@ object FullPage {
 
     fun row(c: Context, label: String, onClick: () -> Unit) = text(c, label.removePrefix("✓ "), 15f, if (label.startsWith("✓ ")) Ui.ACCENT else Ui.TEXT).apply {
         setPadding(dp(c, 16), dp(c, 14), dp(c, 16), dp(c, 14))
-        background = android.graphics.drawable.GradientDrawable().apply { setColor(Ui.CARD); cornerRadius = dp(c, 12).toFloat() }
+        background = Ui.surface(c, Ui.CARD, 12f, Ui.STROKE)
+        minimumHeight = dp(c, 50)
+        gravity = android.view.Gravity.CENTER_VERTICAL
+        Ui.pressFx(this, 0.98f)
+        val colon = text.indexOf(": ")
+        if (colon > 0) text = android.text.SpannableString(text).apply {
+            setSpan(android.text.style.ForegroundColorSpan(Ui.ACCENT), colon + 2, length, 0)
+        }
         isClickable = true
         setOnClickListener { onClick() }
         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(c, 8) }
@@ -42,7 +49,7 @@ object FullPage {
         fun render() {
             val y = scroll.scrollY
             col.removeAllViews()
-            col.addView(text(a, title, 22f).apply { setPadding(0, 0, 0, dp(a, 8)) })
+            col.addView(text(a, title, 24f).apply { typeface = android.graphics.Typeface.DEFAULT_BOLD; setPadding(0, 0, 0, dp(a, 8)) })
             fill(col, dlg)
             scroll.post { scroll.scrollTo(0, y) }
         }

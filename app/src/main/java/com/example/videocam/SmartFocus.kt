@@ -56,6 +56,7 @@ class SmartFocus(
     private var lastScan = 0L
     private var lastSeen = 0L
     private var pull: Runnable? = null
+    private var shownIds = emptySet<Int>()
     private var progress: View? = null // bar on the chosen card, filled while focus travels
     private fun prefs() = ctx.getSharedPreferences("iris_ui", Context.MODE_PRIVATE)
     private var pulling = false
@@ -279,7 +280,13 @@ class SmartFocus(
                 progress = bar
             }
             column.addView(box, LinearLayout.LayoutParams(dp(72), LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+            if (t.id !in shownIds && Themes.speed > 0f) { // only a newly found target pops in
+                box.alpha = 0f; box.scaleX = 0.75f; box.scaleY = 0.75f
+                box.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration((220 * Themes.speed).toLong())
+                    .setInterpolator(Spring.BOUNCY).start()
+            }
         }
+        shownIds = targets.map { it.id }.toSet()
         column.visibility = if (targets.isEmpty()) View.GONE else View.VISIBLE
         column.bringToFront()
     }

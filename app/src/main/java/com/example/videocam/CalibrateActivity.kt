@@ -415,7 +415,7 @@ class CalibrateActivity : Activity() {
             drawChips()
             bar.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
             done.scaleX = 0.3f; done.scaleY = 0.3f
-            done.animate().alpha(1f).scaleX(1f).scaleY(1f).setInterpolator(android.view.animation.OvershootInterpolator()).setDuration(350).start()
+            done.animate().alpha(1f).scaleX(1f).scaleY(1f).setInterpolator(Spring.BOUNCY).setDuration(350).start()
             ui.postDelayed(::next, 900)
             return
         }

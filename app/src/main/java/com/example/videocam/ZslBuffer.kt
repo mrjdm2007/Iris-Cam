@@ -28,15 +28,32 @@ class ZslBuffer(
             val out = ByteArray(nv21.size)
             // [size] is the pair size: 1 for brightness, 2 for the interleaved colour plane
             fun turn(from: Int, sw: Int, sh: Int, size: Int) {
-                var at = from
                 val dw = if (swap) sh else sw
                 val dh = if (swap) sw else sh
-                for (y in 0 until dh) for (x in 0 until dw) {
-                    val sx = when (degrees) { 90 -> y; 180 -> sw - 1 - x; else -> sw - 1 - y }
-                    val sy = when (degrees) { 90 -> sh - 1 - x; 180 -> sh - 1 - y; else -> x }
-                    val src = from + (sy * sw + sx) * size
-                    out[at++] = nv21[src]
-                    if (size == 2) out[at++] = nv21[src + 1]
+                // Each output line is a straight walk through the source. Small square tiles keep memory access close
+                // together, and the bands run on several cores.
+                val step = (when (degrees) { 90 -> -sw; 180 -> -1; else -> sw }) * size
+                val bands = Perf.workers() * 2
+                Perf.parallelFor(bands) { band ->
+                    val end = dh * (band + 1) / bands
+                    var ty = dh * band / bands
+                    while (ty < end) {
+                        var tx = 0
+                        while (tx < dw) {
+                            for (y in ty until minOf(ty + 64, end)) {
+                                val start = when (degrees) { 90 -> (sh - 1) * sw + y; 180 -> (sh - 1 - y) * sw + sw - 1; else -> sw - 1 - y }
+                                var src = from + start * size + tx * step
+                                var at = from + (y * dw + tx) * size
+                                for (x in tx until minOf(tx + 64, dw)) {
+                                    out[at++] = nv21[src]
+                                    if (size == 2) out[at++] = nv21[src + 1]
+                                    src += step
+                                }
+                            }
+                            tx += 64
+                        }
+                        ty += 64
+                    }
                 }
             }
             turn(0, width, height, 1)

@@ -671,8 +671,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         if (intent?.action == "android.media.action.VIDEO_CAMERA" || intent?.action == "android.media.action.VIDEO_CAPTURE") cfg.mode = 0
         else if (fastAlways()) {
             cfg.mode = 1
-            cfg.fastMovingObjects = true
-            if (cfg.photoFormat >= 2) cfg.photoFormat = 0 // HDR can't run with it
+            prepareFast()
         }
         Perf.cores = getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("perf_cores", 0)
         Perf.evGain = Math.pow(2.0, (cfg.evExtra / 2.2f).toDouble()).toFloat()
@@ -825,6 +824,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
         inFront = true
         ui.post { btStream?.pause = null; startBtStreamIfLinked(); startBtResume(); resumeUrlMonitor(); monitor?.let { if (ble == null) startBle(it) }; updateAudioTap() }
         super.onResume()
+        startSpeech()
+        if (cfg.mode == 1 && cfg.photoFormat == 2) ZeroDce.warmUp() // HDR was left on
         lastSoundAt = SystemClock.elapsedRealtime()
         ui.removeCallbacks(recordGuard)
         ui.post(recordGuard)
@@ -855,6 +856,8 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     override fun onPause() {
         activityResumed = false
+        ui.removeCallbacks(speechTick)
+        Speech.release(this, 60_000L) // keep the model a minute, for quick app switches
         stopBurst()
         runCatching { (getSystemService(SENSOR_SERVICE) as SensorManager).unregisterListener(gravityListener) }
         ui.removeCallbacks(ticker)
@@ -1053,7 +1056,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             v.alpha = 0f
             v.translationY = -dp(16).toFloat()
         }
-        v.animate().alpha(1f).translationY(0f).setDuration(260).setInterpolator(android.view.animation.OvershootInterpolator(1.4f)).start()
+        v.animate().alpha(1f).translationY(0f).setDuration(260).setInterpolator(Spring.BOUNCY).start()
         v.postDelayed(hidePill, 2200)
     }
 
@@ -1086,7 +1089,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val was = t.currentTextColor == Ui.ON_ACCENT
         if (was != on && t.isAttachedToWindow && t.alpha > 0f) { // a small pop when a control switches on or off
             t.animate().scaleX(1.07f).scaleY(1.07f).setDuration(80)
-                .withEndAction { t.animate().scaleX(1f).scaleY(1f).setDuration(150).setInterpolator(android.view.animation.OvershootInterpolator(2f)).start() }
+                .withEndAction { t.animate().scaleX(1f).scaleY(1f).setDuration(320).setInterpolator(Spring.BOUNCY).start() }
                 .start()
         }
         t.background = chipBg(on)
@@ -1117,7 +1120,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             background = chipBg(false)
             isClickable = true
             isFocusable = true
-            setOnClickListener { onClick() }
+            setOnClickListener { performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); onClick() }
             if (onLong != null) setOnLongClickListener {
                 onLong()
                 true
@@ -2084,7 +2087,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 view.visibility = View.VISIBLE
                 view.alpha = 0f
                 view.translationX = -dp(18).toFloat()
-                view.animate().alpha(1f).translationX(0f).setDuration(240L).setInterpolator(android.view.animation.OvershootInterpolator(1.2f)).start()
+                view.animate().alpha(1f).translationX(0f).setDuration(240L).setInterpolator(Spring.BOUNCY).start()
             }
         } else {
             controls.forEach { view ->
@@ -2111,7 +2114,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 chip.visibility = View.VISIBLE
                 chip.alpha = 0f
                 chip.translationX = -dp(16).toFloat()
-                chip.animate().alpha(1f).translationX(0f).setDuration(240L).setInterpolator(android.view.animation.OvershootInterpolator(1.2f)).start()
+                chip.animate().alpha(1f).translationX(0f).setDuration(240L).setInterpolator(Spring.BOUNCY).start()
             } else {
                 chip.animate().alpha(0f).translationX(-dp(16).toFloat()).setDuration(140L).setInterpolator(android.view.animation.AccelerateInterpolator())
                     .withEndAction { chip.visibility = View.GONE; chip.alpha = 1f; chip.translationX = 0f }.start()
@@ -2123,7 +2126,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 view.visibility = View.VISIBLE
                 view.alpha = 0f
                 view.translationX = -dp(16).toFloat()
-                view.animate().alpha(1f).translationX(0f).setDuration(240L).setInterpolator(android.view.animation.OvershootInterpolator(1.2f)).start()
+                view.animate().alpha(1f).translationX(0f).setDuration(240L).setInterpolator(Spring.BOUNCY).start()
             } else {
                 view.animate().alpha(0f).translationX(-dp(16).toFloat()).setDuration(140L).setInterpolator(android.view.animation.AccelerateInterpolator())
                     .withEndAction { view.visibility = View.GONE; view.alpha = 1f; view.translationX = 0f }.start()
@@ -2872,7 +2875,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
         tMore.animate().cancel()
         tMore.animate().scaleX(0.9f).scaleY(0.9f).setDuration(70).withEndAction {
-            tMore.animate().scaleX(1f).scaleY(1f).setDuration(170).setInterpolator(android.view.animation.OvershootInterpolator(2.5f)).start()
+            tMore.animate().scaleX(1f).scaleY(1f).setDuration(170).setInterpolator(Spring.BOUNCY).start()
         }.start()
         val gear = frames.firstOrNull { it.key == "toolMore" } ?: return
         fun kids() = frames.filter { it.key in toolOrder && it.key != "toolMore" && it.visibility == View.VISIBLE }
@@ -2905,7 +2908,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 val tx = f.x; val ty = f.y
                 f.x = gear.x; f.y = gear.y; f.alpha = 0f; f.scaleX = 0.8f; f.scaleY = 0.8f
                 f.animate().x(tx).y(ty).alpha(1f).scaleX(1f).scaleY(1f)
-                    .setStartDelay(i * 14L).setDuration(180).setInterpolator(ease).start()
+                    .setStartDelay(i * 14L).setDuration(360).setInterpolator(Spring.SMOOTH).start()
             }
             drawerBg?.let {
                 it.alpha = 0f; it.scaleX = 0.3f; it.scaleY = 0.15f
@@ -3637,6 +3640,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 ui.postDelayed(this, 1000L)
             }
         }
+        Ui.stagger(box)
         val dialog = MaterialAlertDialogBuilder(this).setTitle("Load readout")
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Done", null).create()
@@ -3648,6 +3652,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
 
     private fun setFast(on: Boolean) {
         cfg.fastMovingObjects = on
+        if (on) cfg.scene = 0 // a scene mode would silently stop the pre-capture
         cfgDirty = true
         dropHdrForFast()
         applyLive()
@@ -3732,6 +3737,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
             override fun onStopTrackingTouch(b: SeekBar?) {}
         })
         render()
+        Ui.stagger(box)
         MaterialAlertDialogBuilder(this).setTitle("Fast moving objects")
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Save") { _, _ ->
@@ -3746,8 +3752,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
     override fun onRestart() { // coming back to the app counts as opening it
         super.onRestart()
         if (fastAlways() && cfg.mode == 1 && !cfg.fastMovingObjects) {
-            cfg.fastMovingObjects = true
-            if (cfg.photoFormat >= 2) cfg.photoFormat = 0
+            prepareFast()
             cfgDirty = true
             refreshUi() // light the Fast button to match
         }
@@ -3788,6 +3793,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         group("Pull time (video)", true, SmartFocus.TIMES.map { "$it s" to it }, { time }) { time = it }
         group("Pull style", true, listOf("Smooth" to 0, "Even speed" to 1, "Soft landing" to 2), { curve }) { curve = it }
         group("Focus the first target by itself", true, listOf("Yes" to 1, "Only when I tap" to 0), { auto }) { auto = it }
+        Ui.stagger(box)
         MaterialAlertDialogBuilder(this).setTitle("Smart focus pull")
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Save") { _, _ ->
@@ -3801,6 +3807,239 @@ class MainActivity : Activity(), CameraController.Callbacks {
             .setNegativeButton("Cancel", null)
             .show().also { Ui.sheet(it) }
     }
+
+    /** Fast mode plus everything that would stop it working: HDR (with its shadow lift) and scene modes. */
+    private fun prepareFast() {
+        cfg.fastMovingObjects = true
+        cfg.scene = 0
+        if (cfg.photoFormat >= 2) {
+            cfg.photoFormat = 0
+            cfg.photoW = 0
+            cfg.photoH = 0
+            getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("zerodce4", 0).apply()
+        }
+    }
+
+    private var subtitleView: TextView? = null
+    private var voiceChip: VoiceChip? = null
+
+    private fun speechMaster() = !getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("speech_off", false)
+
+    private fun showVoiceChip(on: Boolean) {
+        if (voiceChip == null) {
+            if (!on) return
+            val made = VoiceChip(this)
+            made.alpha = 0.55f
+            root.addView(made, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+            voiceChip = made
+        }
+        val chip = voiceChip ?: return
+        val top = chromeBottomPx + dp(8)
+        val lp = chip.layoutParams as FrameLayout.LayoutParams
+        if (lp.topMargin != top) { lp.topMargin = top; chip.layoutParams = lp }
+        chip.visibility = if (on) View.VISIBLE else View.GONE
+    }
+    private val subtitleClear = Runnable { subtitleView?.visibility = View.GONE }
+    private val speechTick = object : Runnable {
+        override fun run() {
+            if (!::cam.isInitialized) return
+            Speech.sync(this@MainActivity, cam.recording)
+            showVoiceChip(Speech.commands && Speech.ready(this@MainActivity))
+            if (Speech.commands || Speech.subtitles) ui.postDelayed(this, 700L)
+        }
+    }
+
+    private fun micAllowed() = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    private fun startSpeech() {
+        val p = getSharedPreferences("iris_ui", MODE_PRIVATE)
+        Speech.commands = speechMaster() && p.getBoolean("voice_commands", false) && micAllowed()
+        Speech.subtitles = speechMaster() && p.getBoolean("subtitles", false) && micAllowed()
+        Speech.onVoice = { voiceChip?.listening(it) }
+        val language = if (Speech.subtitles) subtitleLanguage() else "en"
+        if (language != Speech.language) Speech.stop(this) // the next tick starts again with the new model
+        Speech.language = language
+        Speech.burnIn = Speech.subtitles && p.getBoolean("sub_burn", false) && Speech.ready(this)
+        Speech.onError = { toast(it) }
+        Speech.onText = { showSubtitle(it) }
+        Speech.onCommand = { command ->
+            voiceChip?.heard(when (command) { Speech.Command.RECORD -> "Record"; Speech.Command.STOP -> "Stop"; Speech.Command.PHOTO -> "Photo" })
+            when (command) {
+                Speech.Command.STOP -> if (cam.recording) cam.stopRecording()
+                Speech.Command.RECORD -> if (!cam.recording && countdown == 0) {
+                    if (cfg.mode == 0) toggleRec() else { switchMode(); ui.postDelayed({ if (cfg.mode == 0 && !cam.recording && countdown == 0) toggleRec() }, 1500L) }
+                }
+                Speech.Command.PHOTO -> if (!cam.recording && countdown == 0) {
+                    if (cfg.mode == 1) toggleRec() else toast("Switch to photo mode first")
+                }
+            }
+        }
+        ui.removeCallbacks(speechTick)
+        ui.post(speechTick)
+        if (!Speech.commands && !Speech.subtitles) { showSubtitle(""); showVoiceChip(false); Speech.release(this) }
+        else if (!Speech.commands) showVoiceChip(false)
+    }
+
+    private fun subtitleLanguage() = getSharedPreferences("iris_ui", MODE_PRIVATE).getString("sub_lang", "en") ?: "en"
+
+    private fun subtitleStyle(view: TextView) {
+        val p = getSharedPreferences("iris_ui", MODE_PRIVATE)
+        view.textSize = floatArrayOf(14f, 17f, 21f)[p.getInt("sub_size", 1).coerceIn(0, 2)]
+        view.setTextColor(Color.WHITE)
+        view.typeface = android.graphics.Typeface.DEFAULT_BOLD
+        view.gravity = Gravity.CENTER
+        view.setLineSpacing(0f, 1.15f)
+        view.setPadding(dp(16), dp(9), dp(16), dp(9))
+        val boxed = p.getBoolean("sub_box", true)
+        view.background = if (boxed) Ui.rounded(this, 0xA6000000.toInt(), 16f, 0x33FFFFFF) else null
+        view.setShadowLayer(if (boxed) 0f else 8f, 0f, 2f, Color.BLACK)
+    }
+
+    private fun showSubtitle(line: String) {
+        val old = subtitleView
+        if (line.isEmpty()) {
+            old?.animate()?.alpha(0f)?.setDuration(180)?.withEndAction { old.visibility = View.GONE }?.start()
+            return
+        }
+        val view = old ?: TextView(this).apply {
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.START
+            subtitleStyle(this)
+            visibility = View.GONE
+            root.addView(this, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+            subtitleView = this
+        }
+        val wide = root.width > root.height
+        val bottom = if (wide) dp(24) else root.height / 5 // above the shutter row
+        val lp = view.layoutParams as FrameLayout.LayoutParams
+        if (lp.bottomMargin != bottom) {
+            lp.bottomMargin = bottom
+            lp.leftMargin = dp(if (wide) 120 else 16); lp.rightMargin = lp.leftMargin
+            view.layoutParams = lp
+        }
+        view.text = line
+        if (view.visibility != View.VISIBLE || view.alpha < 1f) {
+            view.animate().cancel()
+            if (view.visibility != View.VISIBLE) { view.alpha = 0f; view.translationY = dp(14).toFloat() }
+            view.visibility = View.VISIBLE
+            view.animate().withEndAction(null).alpha(1f).translationY(0f).setDuration(260).setInterpolator(Spring.SMOOTH).start()
+        }
+        ui.removeCallbacks(subtitleClear)
+        ui.postDelayed(subtitleClear, 4000L)
+    }
+
+    /** Makes sure the microphone is allowed and the language model is on the phone, then runs [then]. */
+    private fun needSpeech(code: String, then: () -> Unit) {
+        if (!micAllowed()) { requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 91); toast("Allow the microphone, then try again"); return }
+        if (Speech.ready(this, code)) { then(); return }
+        MaterialAlertDialogBuilder(this).setTitle("Download ${Speech.languageName(code)}?")
+            .setMessage("About ${Speech.downloadMb(this, code)} MB, downloaded once. After that it works offline and your audio stays on the phone.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Download") { _, _ ->
+                var last = -25
+                toast("Downloading speech model")
+                Speech.download(this, code, { pct -> if (pct >= last + 25) { last = pct; toast("Speech model $pct%") } }) { error ->
+                    if (error != null) toast(error) else then()
+                }
+            }
+            .show().also { Ui.sheet(it) }
+    }
+
+    /** Voice commands switch. */
+    private fun toggleSpeech(key: String) {
+        val p = getSharedPreferences("iris_ui", MODE_PRIVATE)
+        fun save(on: Boolean) { p.edit().putBoolean(key, on).apply { if (on) putBoolean("speech_off", false) }.apply(); startSpeech() }
+        if (speechMaster() && p.getBoolean(key, false)) save(false) else needSpeech("en") {
+            save(true)
+            if (p.getBoolean("subtitles", false) && subtitleLanguage() != "en") toast("Voice commands need English subtitles or subtitles off")
+        }
+    }
+
+    private fun askBurnIn(done: () -> Unit) {
+        val p = getSharedPreferences("iris_ui", MODE_PRIVATE)
+        fun save(burn: Boolean) { p.edit().putBoolean("sub_burn", burn).apply(); startSpeech(); done() }
+        MaterialAlertDialogBuilder(this).setTitle("Burn subtitles into the video?")
+            .setMessage("Burned-in words are part of the picture and can't be removed later. They appear a moment after they are spoken. This records in 8-bit, and doesn't work in slow motion.\n\nA separate .srt subtitle file is saved either way.")
+            .setNegativeButton("File only") { _, _ -> save(false) }
+            .setPositiveButton("Burn in") { _, _ -> save(true) }
+            .show().also { Ui.sheet(it) }
+    }
+
+    private fun showSubtitleSettings() {
+        val p = getSharedPreferences("iris_ui", MODE_PRIVATE)
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(4), dp(20), dp(16)) }
+        val preview = TextView(this).apply { text = "This is how subtitles look" }
+        val stage = FrameLayout(this).apply {
+            background = Ui.rounded(this@MainActivity, 0xFF3A4450.toInt(), 18f)
+            addView(preview, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER))
+        }
+        box.addView(stage, LinearLayout.LayoutParams(MATCH, dp(96)))
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(rows, LinearLayout.LayoutParams(MATCH, WRAP))
+        fun render() {
+            rows.removeAllViews()
+            subtitleStyle(preview)
+            fun row(name: String, value: String, tap: () -> Unit) {
+                val line = LinearLayout(this).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(52)
+                    setPadding(dp(16), dp(8), dp(16), dp(8))
+                    background = Ui.surface(this@MainActivity, Ui.CARD, 16f, Ui.STROKE)
+                    setOnClickListener { tap() }
+                    Ui.pressFx(this, 0.98f)
+                }
+                line.addView(Ui.text(this, name, 15f, Ui.TEXT), LinearLayout.LayoutParams(0, WRAP, 1f))
+                line.addView(Ui.text(this, value, 14f, Ui.ACCENT, bold = true))
+                rows.addView(line, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+            }
+            val on = speechMaster() && p.getBoolean("subtitles", false)
+            row("Subtitles", if (on) "On" else "Off") {
+                if (on) { p.edit().putBoolean("subtitles", false).apply(); startSpeech(); render() }
+                else needSpeech(subtitleLanguage()) { p.edit().putBoolean("subtitles", true).putBoolean("speech_off", false).apply(); askBurnIn { render() }; render() }
+            }
+            row("Language", Speech.languageName(subtitleLanguage())) {
+                val all = Speech.languages(this)
+                MaterialAlertDialogBuilder(this).setTitle("Subtitle language")
+                    .setSingleChoiceItems(all.map { it.second }.toTypedArray(), all.indexOfFirst { it.first == subtitleLanguage() }) { picker, i ->
+                        picker.dismiss()
+                        val code = all[i].first
+                        needSpeech(code) { p.edit().putString("sub_lang", code).apply(); startSpeech(); render() }
+                    }
+                    .show().also { Ui.sheet(it) }
+            }
+            row("Burn into video", if (p.getBoolean("sub_burn", false)) "Yes" else "No, file only") { askBurnIn { render() } }
+            val size = p.getInt("sub_size", 1).coerceIn(0, 2)
+            row("Text size on screen", arrayOf("Small", "Medium", "Large")[size]) {
+                p.edit().putInt("sub_size", (size + 1) % 3).apply(); subtitleView?.let { subtitleStyle(it) }; render()
+            }
+            val boxed = p.getBoolean("sub_box", true)
+            row("Background box on screen", if (boxed) "On" else "Off") {
+                p.edit().putBoolean("sub_box", !boxed).apply(); subtitleView?.let { subtitleStyle(it) }; render()
+            }
+        }
+        render()
+        Ui.stagger(box)
+        MaterialAlertDialogBuilder(this).setTitle("Subtitles")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Done", null)
+            .show().also { Ui.sheet(it) }
+    }
+
+    private fun deleteSpeechModels() {
+        val mb = Speech.storedMb(this)
+        if (mb == 0) { toast("No speech models downloaded"); return }
+        MaterialAlertDialogBuilder(this).setTitle("Delete speech models?")
+            .setMessage("Frees $mb MB. Subtitles and voice commands will be switched off.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete") { _, _ ->
+                getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("subtitles", false).putBoolean("voice_commands", false).apply()
+                Speech.delete(this)
+                startSpeech()
+            }
+            .show().also { Ui.sheet(it) }
+    }
+
+    private fun speechOn(key: String) = if (speechMaster() && getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean(key, false)) "On" else "Off"
 
     private fun fastAlways() = getSharedPreferences("iris_ui", MODE_PRIVATE).getBoolean("fast_always", false)
 
@@ -5018,12 +5257,21 @@ class MainActivity : Activity(), CameraController.Callbacks {
             Menu.Section("Lighting tools", listOf("Screen Light", "Lighting conditions")),
             Menu.Section("Device", listOf("Performance", "Phone capabilities")),
             Menu.Section("Privacy", listOf("Location tag", "Privacy policy")),
+            Menu.Section("Subtitles and voice", listOf("Speech", "Subtitles", "Voice commands")),
             Menu.Section("Focus", listOf("Smart focus pull settings")),
             Menu.Section("Fast moving objects", listOf("Fast moving", "Always open")),
             Menu.Section("Help and about", listOf("Settings guide", "Check for updates", "Credits")),
             Menu.Section("Reset", listOf("Reset photo", "Reset video", "Reset everything"))
         ), fullScreen = true, searchable = true, closesMenu = { it.startsWith("App UI") || it.startsWith("Appearance") }) {
             settingsItems() + listOf<Pair<String, () -> Unit>>(
+                "Voice commands (“record video”): ${speechOn("voice_commands")}" to { toggleSpeech("voice_commands") },
+                "Subtitles: ${if (speechOn("subtitles") == "On") "On · " + Speech.languageName(subtitleLanguage()) else "Off"}" to { showSubtitleSettings() },
+                "Speech model: ${if (speechMaster()) "On" else "Off"}" to {
+                    getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putBoolean("speech_off", speechMaster()).apply()
+                    startSpeech()
+                    toast(if (speechMaster()) "Speech model on" else "Speech model off: nothing listens and its memory is freed")
+                },
+                "Speech downloads: ${Speech.storedMb(this)} MB" to { deleteSpeechModels() },
                 "Smart focus pull settings: ${SmartFocus.MODES[cfg.smartFocus.coerceIn(0, 3)]}" to { showFocusPullSheet() },
                 "Fast moving objects settings: ${cam.preMs() / 1000f} s look-back" to { showFastSheet() },
                 "Always open with Fast moving objects on: ${if (fastAlways()) "On" else "Off"}" to {
@@ -5044,8 +5292,9 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 "Credits" to { AboutPages.credits(this) },
                 "Flash brightness: ${getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("flash_level", 100)}%" to {
                     val levels = listOf(25, 40, 50, 60, 70, 80, 90, 100)
-                    if (cam.flashBrightnessAdjustable) choose("Brightness of the photo flash", levels.map { "$it%" }) {
+                    if (cam.flashBrightnessAdjustable || cam.torchBrightnessAdjustable) choose("Flash and torch brightness", levels.map { "$it%" }) {
                         getSharedPreferences("iris_ui", MODE_PRIVATE).edit().putInt("flash_level", levels[it]).apply()
+                        applyLive() // a lit torch changes straight away
                     } else toast("This phone's camera does not let apps change flash brightness, so the flash fires at 100%")
                 },
                 "Double exposure opacity: ${getSharedPreferences("iris_ui", MODE_PRIVATE).getInt("dx_alpha", 50)}%" to {
@@ -5111,7 +5360,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
         chatBubble?.apply {
             performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
             scaleX = 1.35f; scaleY = 1.35f
-            animate().scaleX(1f).scaleY(1f).setDuration(300).setInterpolator(android.view.animation.OvershootInterpolator()).start()
+            animate().scaleX(1f).scaleY(1f).setDuration(300).setInterpolator(Spring.BOUNCY).start()
         }
         toast("${line.from}: ${line.text}")
     }
@@ -5780,6 +6029,10 @@ class MainActivity : Activity(), CameraController.Callbacks {
             )
         ) {
             cfg.scene = arrayOf(0, 1, 2)[it]
+            if (cfg.scene != 0 && cfg.fastMovingObjects) {
+                cfg.fastMovingObjects = false
+                toast("Fast Moving Objects turned off for this scene mode")
+            }
             streamChanged()
         }
     }
@@ -5893,13 +6146,37 @@ class MainActivity : Activity(), CameraController.Callbacks {
             box.addView(card, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
         }
         val ui = getSharedPreferences("iris_ui", MODE_PRIVATE)
-        controls.addView(settingSlider("Strength", 10, 100, cfg.enhanceStrength, { "$it%" }) { cfg.enhanceStrength = it })
-        controls.addView(settingSlider("Shadow lifting", 0, 100, ui.getInt(Enhance.LIFT_PREF, Enhance.LIFT_DEFAULT), { "$it%" }) {
-            ui.edit().putInt(Enhance.LIFT_PREF, it).apply()
-        })
+        val presets = LinearLayout(this)
+        val sliders = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun fillSliders() {
+            sliders.removeAllViews()
+            sliders.addView(settingSlider("Strength", 10, 100, cfg.enhanceStrength, { "$it%" }) { cfg.enhanceStrength = it })
+            sliders.addView(settingSlider("Shadow lifting", 0, 100, ui.getInt(Enhance.LIFT_PREF, Enhance.LIFT_DEFAULT), { "$it%" }) {
+                ui.edit().putInt(Enhance.LIFT_PREF, it).apply()
+            })
+        }
+        listOf(Triple("Gentle", 40, 10), Triple("Balanced", 70, Enhance.LIFT_DEFAULT), Triple("Rich", 100, 30)).forEach { (name, strength, lift) ->
+            presets.addView(Ui.text(this, name, 14f, Ui.TEXT, bold = true).apply {
+                gravity = Gravity.CENTER
+                minimumHeight = dp(44)
+                background = Ui.surface(this@MainActivity, Ui.TILE, 20f, Ui.STROKE)
+                setOnClickListener {
+                    cfg.enhanceStrength = strength
+                    cfgDirty = true
+                    ui.edit().putInt(Enhance.LIFT_PREF, lift).apply()
+                    fillSliders()
+                    Ui.stagger(sliders)
+                }
+                Ui.pressFx(this)
+            }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { setMargins(dp(3), dp(10), dp(3), dp(4)) })
+        }
+        fillSliders()
+        controls.addView(presets)
+        controls.addView(sliders)
         box.addView(controls)
         box.addView(settingNote("Applies to saved photos only."))
         paint()
+        Ui.stagger(box)
         showSettingDialog("Colour enhance", box)
     }
 
@@ -6617,7 +6894,7 @@ class MainActivity : Activity(), CameraController.Callbacks {
                 if (c == null) thumb.setImageDrawable(null) else if (bmp != null) thumb.setImageBitmap(bmp)
                 if (fresh && bmp != null && Themes.speed > 0f) { // a new shot lands in the gallery button
                     thumb.scaleX = 0.7f; thumb.scaleY = 0.7f
-                    thumb.animate().scaleX(1f).scaleY(1f).setDuration(320).setInterpolator(android.view.animation.OvershootInterpolator()).start()
+                    thumb.animate().scaleX(1f).scaleY(1f).setDuration(460).setInterpolator(Spring.BOUNCY).start()
                 }
             }
         }

@@ -34,6 +34,12 @@ object ZeroDce {
                             if (file.isFile) CompiledModel.create(file.absolutePath, it) else CompiledModel.create(ctx.assets, nm, it)
                         }
                         cached = runCatching { load(Accelerator.GPU) }.getOrNull() ?: load(Accelerator.CPU)
+                        cached?.let { m -> // one blank run: the GPU prepares itself now instead of on the first photo
+                            val ins = m.createInputBuffers()
+                            val outs = m.createOutputBuffers()
+                            try { ins[0].writeFloat(FloatArray(S * S * 3)); m.run(ins, outs) }
+                            finally { ins.forEach { it.close() }; outs.forEach { it.close() } }
+                        }
                     }
                 }
             }
@@ -112,10 +118,18 @@ object ZeroDce {
         val bands = Perf.workers() * 4
         Perf.parallelFor(bands) { band ->
         val row = IntArray(w)
+        val rowSum = FloatArray(Z * G) // the grid already blended for this line, so each pixel needs far fewer steps
+        val rowCount = FloatArray(Z * G)
         for (y in h * band / bands until h * (band + 1) / bands) {
             bmp.getPixels(row, 0, w, 0, y, w, 1)
             val gy = ((y + 0.5f) * G / h - 0.5f).coerceIn(0f, G - 1f)
             val iy0 = gy.toInt(); val iy1 = minOf(iy0 + 1, G - 1); val fy = gy - iy0
+            for (iz in 0 until Z) for (gx in 0 until G) {
+                val a = (iz * G + iy0) * G + gx
+                val b = (iz * G + iy1) * G + gx
+                rowSum[iz * G + gx] = sum[a] * (1f - fy) + sum[b] * fy
+                rowCount[iz * G + gx] = count[a] * (1f - fy) + count[b] * fy
+            }
             var changed = false
             for (x in 0 until w) {
                 val p = row[x]
@@ -128,23 +142,12 @@ object ZeroDce {
                 if (fall <= 0f) continue
                 val ix0 = colIx[x]; val ix1 = colIx1[x]; val fx = colFx[x]
                 val iz0 = lumIz[l8]; val iz1 = lumIz1[l8]; val fz = lumFz[l8]
-                var total = 0f
-                var weight = 0f
-                for (dz in 0..1) {
-                    val iz = if (dz == 0) iz0 else iz1
-                    val kz = if (dz == 0) 1f - fz else fz
-                    for (dy in 0..1) {
-                        val iy = if (dy == 0) iy0 else iy1
-                        val kzy = kz * (if (dy == 0) 1f - fy else fy)
-                        val rowBase = (iz * G + iy) * G
-                        var c = rowBase + ix0
-                        var k = kzy * (1f - fx)
-                        total += k * sum[c]; weight += k * count[c]
-                        c = rowBase + ix1
-                        k = kzy * fx
-                        total += k * sum[c]; weight += k * count[c]
-                    }
-                }
+                val a = iz0 * G + ix0; val b = iz0 * G + ix1
+                val c = iz1 * G + ix0; val d = iz1 * G + ix1
+                val k0 = (1f - fz) * (1f - fx); val k1 = (1f - fz) * fx
+                val k2 = fz * (1f - fx); val k3 = fz * fx
+                val total = k0 * rowSum[a] + k1 * rowSum[b] + k2 * rowSum[c] + k3 * rowSum[d]
+                val weight = k0 * rowCount[a] + k1 * rowCount[b] + k2 * rowCount[c] + k3 * rowCount[d]
                 val lift = if (weight > 0f) total / weight else 1f
                 val gain = 1f + (lift - 1f) * opacity * fall
                 row[x] = (0xFF shl 24) or ((cr * gain).toInt().coerceIn(0, 255) shl 16) or

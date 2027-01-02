@@ -394,6 +394,7 @@ class GlVideoRecorder(
                             val count = n / 2
                             if (pcm.size < count) pcm = ShortArray(count)
                             sb.get(pcm, 0, count)
+                            Speech.fromRecorder(pcm, count, channels) // untouched microphone sound, before Sound Studio
                             // Sound Studio: EQ, gain, gate, peak ceiling
                             if (channels == 1) dsp.process(SoundStudio.settings, pcm, count) else {
                                 // each side keeps its own filter memory

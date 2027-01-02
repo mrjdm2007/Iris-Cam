@@ -67,6 +67,7 @@ class HistogramView(ctx: Context) : View(ctx) {
         strokeWidth = 1f * density
     }
     private val tmp = IntArray(bins)
+    private val drawn = FloatArray(bins)
 
     /** [pixels] ARGB of a small preview copy. */
     fun update(pixels: IntArray, count: Int) {
@@ -78,12 +79,7 @@ class HistogramView(ctx: Context) : View(ctx) {
         }
         // slight smoothing over time so the shape does not flicker
         var peak = 1f
-        var moved = 0f
-        for (i in 0 until bins) {
-            val next = hist[i] * 0.4f + tmp[i] * 0.6f
-            moved = maxOf(moved, kotlin.math.abs(next - hist[i]))
-            hist[i] = next
-        }
+        for (i in 0 until bins) hist[i] = hist[i] * 0.4f + tmp[i] * 0.6f
         // a few huge end bins (pure black / clipped white) would flatten everything else: scale to the 2nd highest
         var first = 0f
         var second = 0f
@@ -92,7 +88,10 @@ class HistogramView(ctx: Context) : View(ctx) {
         for (i in 0 until bins) hist[i] = minOf(hist[i], peak * 1.25f)
         scale = peak * 1.25f
         val clipped = tmp[bins - 1] > count * 0.02f
+        var moved = 0f
+        for (i in 0 until bins) moved = maxOf(moved, kotlin.math.abs(hist[i] - drawn[i]))
         if (moved < scale * 0.01f && clipped == clipping) return // less than 1% of the height
+        hist.copyInto(drawn)
         clipping = clipped
         invalidate()
     }

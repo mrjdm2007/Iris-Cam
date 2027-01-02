@@ -34,7 +34,7 @@ object Fx {
         if (Themes.speed == 0f) return
         v.scaleX = 0.7f
         v.scaleY = 0.7f
-        v.animate().scaleX(1f).scaleY(1f).setDuration(320).setInterpolator(OvershootInterpolator(2.5f)).start()
+        v.animate().scaleX(1f).scaleY(1f).setDuration(320).setInterpolator(Spring.BOUNCY).start()
     }
 
     fun tint(s: SeekBar) {

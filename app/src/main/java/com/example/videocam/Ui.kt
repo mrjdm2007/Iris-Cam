@@ -47,7 +47,11 @@ object Ui {
     fun dp(c: Context, v: Int) = (v * c.resources.displayMetrics.density).roundToInt()
 
     fun rounded(c: Context, fill: Int, radiusDp: Float, stroke: Int? = null) = GradientDrawable().apply {
-        setColor(fill)
+        if (fill == CARD || fill == TILE || fill == ACCENT) {
+            fun lift(v: Int) = minOf(255, v + if (fill == ACCENT) 22 else 10)
+            colors = intArrayOf(android.graphics.Color.argb(android.graphics.Color.alpha(fill),
+                lift(android.graphics.Color.red(fill)), lift(android.graphics.Color.green(fill)), lift(android.graphics.Color.blue(fill))), fill)
+        } else setColor(fill)
         // tiles without an outline of their own get a faint one, so they read as raised controls everywhere
         if (stroke == null && fill == TILE) setStroke(maxOf(1, (c.resources.displayMetrics.density * 0.75f).toInt()), 0x17FFFFFF)
         cornerRadius = Themes.radius * (if (radiusDp in 14f..30f) 12f else radiusDp) * c.resources.displayMetrics.density
@@ -73,7 +77,7 @@ object Ui {
     }
 
     fun sectionLabel(c: Context, t: String) =
-        text(c, t.uppercase(), 11.5f, MUTED, bold = true, spacing = 0.09f).apply {
+        text(c, t.uppercase(), 11.5f, ACCENT, bold = true, spacing = 0.09f).apply {
             setPadding(dp(c, 4), dp(c, 20), dp(c, 4), dp(c, 10))
         }
 
@@ -170,7 +174,7 @@ object Ui {
             for (i in 0 until minOf(content.childCount, 8)) content.getChildAt(i).apply {
                 alpha = 0f
                 translationY = dp(c, 18).toFloat()
-                animate().alpha(1f).translationY(0f).setStartDelay(i * 35L).setDuration((180 * Themes.speed).toLong()).start()
+                animate().alpha(1f).translationY(0f).setStartDelay(i * 35L).setDuration((340 * Themes.speed).toLong()).start()
             }
         }
         return Frame(root, sub, content, scroll)
@@ -192,7 +196,7 @@ object Ui {
      * Uses a state-list animator, so it never touches the control's own click / long-press / drag handling.
      */
     fun pressFx(v: View, depth: Float = 0.94f) {
-        fun anim(scale: Float, ms: Long, ip: android.view.animation.Interpolator) = android.animation.AnimatorSet().apply {
+        fun anim(scale: Float, ms: Long, ip: android.animation.TimeInterpolator) = android.animation.AnimatorSet().apply {
             playTogether(
                 android.animation.ObjectAnimator.ofFloat(v, View.SCALE_X, scale),
                 android.animation.ObjectAnimator.ofFloat(v, View.SCALE_Y, scale)
@@ -201,8 +205,8 @@ object Ui {
             interpolator = ip
         }
         val sla = android.animation.StateListAnimator()
-        sla.addState(intArrayOf(android.R.attr.state_pressed), anim(depth, 45, android.view.animation.DecelerateInterpolator()))
-        sla.addState(intArrayOf(), anim(1f, 180, android.view.animation.PathInterpolator(0.34f, 1.7f, 0.5f, 1f)))
+        sla.addState(intArrayOf(android.R.attr.state_pressed), anim(depth, 60, android.view.animation.DecelerateInterpolator()))
+        sla.addState(intArrayOf(), anim(1f, 380, Spring.BOUNCY))
         v.stateListAnimator = sla
     }
 
@@ -223,8 +227,8 @@ object Ui {
         if (root.alpha < 1f || Themes.speed == 0f) return
         root.alpha = 0f
         root.translationY = root.resources.displayMetrics.density * 8f
-        root.animate().alpha(1f).translationY(0f).setStartDelay(0L).setDuration((180 * Themes.speed).toLong()).withLayer()
-            .setInterpolator(android.view.animation.PathInterpolator(0.05f, 0.7f, 0.1f, 1f)).start()
+        root.animate().alpha(1f).translationY(0f).setStartDelay(0L).setDuration((340 * Themes.speed).toLong()).withLayer()
+            .setInterpolator(Spring.SMOOTH).start()
     }
 
     /** Children rise into place one after another. */
@@ -234,8 +238,8 @@ object Ui {
         for (i in 0 until minOf(group.childCount, 10)) group.getChildAt(i).let { v ->
             v.alpha = 0f
             v.translationY = lift
-            v.animate().alpha(1f).translationY(0f).setStartDelay(i * 16L).setDuration((200 * Themes.speed).toLong())
-                .setInterpolator(android.view.animation.PathInterpolator(0.05f, 0.7f, 0.1f, 1f))
+            v.animate().alpha(1f).translationY(0f).setStartDelay(i * 16L).setDuration((360 * Themes.speed).toLong())
+                .setInterpolator(Spring.SMOOTH)
                 .withEndAction { v.animate().startDelay = 0L }.start()
         }
     }
@@ -318,7 +322,16 @@ object Ui {
         val c = dialog.context
         val m = c.resources.displayMetrics
         val landscape = m.widthPixels > m.heightPixels
-        w.setBackgroundDrawable(rounded(c, BG, 24f, STROKE))
+        val panel = rounded(c, BG, 24f, STROKE)
+        if (landscape) w.setBackgroundDrawable(panel) else {
+            val grip = GradientDrawable().apply { setColor(0x55FFFFFF); cornerRadius = dp(c, 2).toFloat() }
+            w.setBackgroundDrawable(android.graphics.drawable.LayerDrawable(arrayOf(panel, grip)).apply {
+                setLayerGravity(1, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+                setLayerSize(1, dp(c, 36), dp(c, 4))
+                setLayerInsetTop(1, dp(c, 8))
+                setPadding(0, 0, 0, 0)
+            })
+        }
         // lift the Done buttons off the bottom edge; with BACK below them it already provides the space
         w.decorView.setPadding(0, 0, 0, if (openPanels > 0) 0 else dp(c, 32))
         w.setGravity(if (landscape) Gravity.END else Gravity.BOTTOM)

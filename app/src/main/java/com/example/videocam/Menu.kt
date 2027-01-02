@@ -113,7 +113,7 @@ object Menu {
                 }
                 line.addView(toggle)
             } else {
-                line.addView(Ui.text(a, if (value.isEmpty()) "›" else value, if (value.isEmpty()) 20f else 13f, Ui.MUTED).apply {
+                line.addView(Ui.text(a, if (value.isEmpty()) "›" else value, if (value.isEmpty()) 20f else 13f, if (value.isEmpty()) Ui.MUTED else Ui.ACCENT).apply {
                     gravity = Gravity.END
                     setPadding(dp(12), 0, dp(2), 0)
                     maxWidth = dp(170)
@@ -133,7 +133,7 @@ object Menu {
             } + ("More" to left)
             for ((heading, rows) in groups) {
                 if (rows.isEmpty()) continue
-                list.addView(Ui.text(a, heading, 13f, Ui.MUTED).apply { setPadding(dp(16), dp(22), 0, dp(8)) })
+                list.addView(Ui.text(a, heading, 13f, Ui.ACCENT, bold = true).apply { setPadding(dp(16), dp(22), 0, dp(8)) })
                 val card = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; background = Ui.surface(a, Ui.CARD, 20f, Ui.STROKE); clipToOutline = true }
                 rows.forEachIndexed { i, r ->
                     if (i > 0) card.addView(View(a).apply { setBackgroundColor(Ui.STROKE) },

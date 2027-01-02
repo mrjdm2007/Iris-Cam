@@ -1063,7 +1063,8 @@ class CameraController(
                 ui.onMessage("Portrait video at this size/frame rate: stabilization and noise reduction are switched off.")
             }
             val useGlRenderer = ToneFx.hlc > 0f || cropIt || superSteadyActive() || (cfg.gentleExposure && !cfg.manualExposure) || fId > 0 || logV > 0 || Perf.evGain != 1f || cfg.portrait || rgbActive || videoContrast > 0 ||
-                renderedOut || pvEligible || satOn
+                renderedOut || pvEligible || satOn ||
+                (Speech.burnIn && !highSpeed) // subtitles are drawn by the renderer
             // outSize() already returns swapped dimensions for gyro-selected portrait mode.
             // Keep the GL input in sensor landscape dimensions and the encoder target portrait.
             val portraitOutput = cfg.portrait && !cropIt
@@ -1705,7 +1706,7 @@ class CameraController(
         }
         // White balance is fixed for the whole clip once recording has started
         if ((awbLock || recAwbHold) && awbLockAvail) b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
-        if (torch && flashAvail) b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_TORCH)
+        if (torch && flashAvail) applyTorch(b) // at the chosen brightness
         pick(
             b, CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
             CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES,
@@ -2681,7 +2682,8 @@ class CameraController(
         cbHandler.post {
             val frame = runCatching { next() }.getOrNull()
             handler.post {
-                if (frame == null) {
+                if (frame == null && preQueue.isNotEmpty()) savePreFrame(allowHighIso)
+                else if (frame == null) {
                     ui.onMessage("No frame yet: press again")
                     finishBusy()
                 } else doCapture(allowHighIso, frame)
@@ -2935,10 +2937,23 @@ class CameraController(
 
     private fun applyTorch(b: CaptureRequest.Builder) {
         b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_TORCH)
-        if (flashPercent() < 100) dimTorchKey()?.let { (k, dim) -> // the torch has its own range (dim = 18% of it)
-            runCatching { b.set(k, (dim / 0.18f * flashPercent() / 100f).roundToInt().coerceAtLeast(1)) }
-        }
+        // strength is only honoured with plain AE on (or off), not with the auto-flash modes
+        if (b.get(CaptureRequest.CONTROL_AE_MODE) != CameraMetadata.CONTROL_AE_MODE_OFF)
+            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+        torchStrength()?.let { (k, max) -> runCatching { b.set(k, (max * flashPercent() / 100f).roundToInt().coerceIn(1, max)) } }
     }
+
+    /** The request key and top level for torch brightness, if this phone's camera offers it. */
+    @Suppress("UNCHECKED_CAST")
+    private fun torchStrength(): Pair<CaptureRequest.Key<Int>, Int>? = runCatching {
+        val key = chars.availableCaptureRequestKeys.firstOrNull { it.name == "android.flash.strengthLevel" } as? CaptureRequest.Key<Int>
+        val max = listOf("android.flash.torchStrengthMaxLevel", "android.flash.info.strengthMaximumLevel").firstNotNullOfOrNull { n ->
+            (chars.keys.firstOrNull { it.name == n } as? CameraCharacteristics.Key<Int>)?.let { chars.get(it) }?.takeIf { it > 1 }
+        }
+        if (key != null && max != null) key to max else null
+    }.getOrNull()
+
+    val torchBrightnessAdjustable: Boolean get() = torchStrength() != null
 
     /**
      * ZSL is safe only for ordinary JPEG photos with automatic exposure and no flash.
@@ -3105,14 +3120,8 @@ class CameraController(
         if (key != null && max != null) key to max else null
     }.getOrNull()
 
-    private fun dimTorchKey(): Pair<CaptureRequest.Key<Int>, Int>? = try {
-        val req = chars.availableCaptureRequestKeys.firstOrNull { it.name == "android.flash.strengthLevel" } as? CaptureRequest.Key<Int>
-        val maxKey = chars.keys.firstOrNull { it.name == "android.flash.info.strengthMaximumLevel" } as? CameraCharacteristics.Key<Int>
-        val mx = maxKey?.let { chars.get(it) } ?: 0
-        if (req != null && mx > 1) req to (mx * 0.18f).toInt().coerceAtLeast(1) else null
-    } catch (_: Exception) {
-        null
-    }
+    private fun dimTorchKey(): Pair<CaptureRequest.Key<Int>, Int>? =
+        torchStrength()?.let { (k, max) -> k to (max * 0.18f).toInt().coerceAtLeast(1) }
 
     /**
      * 1. a dim light comes on and autofocus runs in it (AE pre-capture runs at the same time, so the camera's own pre-flash
@@ -3366,7 +3375,7 @@ class CameraController(
         val currentExposure = liveExpNs.takeIf { it > 0L } ?: 8_000_000L
         val maxFrame = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) ?: er.upper
         val limits = Range(er.lower, maxOf(er.lower, min(er.upper, maxFrame)))
-        val (targetIso, shutter) = fastExposure(currentIso.toDouble() * currentExposure, limits, 2000)
+        val (targetIso, shutter) = fastExposure(currentIso.toDouble() * currentExposure, limits, 3200) // the "Highest ISO" setting lowers this
         b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
         b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, shutter)
         b.set(CaptureRequest.SENSOR_FRAME_DURATION, shutter.coerceAtLeast(er.lower))

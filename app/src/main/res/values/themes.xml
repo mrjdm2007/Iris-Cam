@@ -52,14 +52,18 @@
         <item name="alertDialogStyle">@style/MaterialAlertDialog.IrisCam</item>
         <item name="materialAlertDialogTitleTextStyle">@style/MaterialAlertDialog.IrisCam.Title</item>
         <item name="materialAlertDialogBodyTextStyle">@style/MaterialAlertDialog.IrisCam.Body</item>
-        <item name="buttonBarPositiveButtonStyle">@style/Widget.IrisCam.DialogButton</item>
+        <item name="buttonBarPositiveButtonStyle">@style/Widget.IrisCam.DialogButton.Main</item>
         <item name="buttonBarNegativeButtonStyle">@style/Widget.IrisCam.DialogButton</item>
         <item name="buttonBarNeutralButtonStyle">@style/Widget.IrisCam.DialogButton</item>
     </style>
 
+    <style name="Widget.IrisCam.DialogButton.Main" parent="Widget.Material3.Button">
+        <item name="android:textAllCaps">false</item>
+    </style>
+
     <style name="ShapeAppearance.IrisCam.Dialog" parent="">
         <item name="cornerFamily">rounded</item>
-        <item name="cornerSize">14dp</item>
+        <item name="cornerSize">24dp</item>
     </style>
 
     <style name="MaterialAlertDialog.IrisCam" parent="MaterialAlertDialog.Material3">

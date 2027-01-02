@@ -510,16 +510,26 @@ object CineLut {
                 val b = px and 255
                 val x = frac[r]; val y = frac[g]; val z = frac[b]
                 val p = cell[b] * sb + cell[g] * sg + cell[r] * 3
-                val a0 = (1f - x) * (1f - y); val a1 = x * (1f - y); val a2 = (1f - x) * y; val a3 = x * y
                 val u = 1f - z
-                var res = px and 0xFF000000.toInt()
-                for (c in 0..2) {
-                    val k = p + c
-                    val graded = u * (a0 * f[k] + a1 * f[k + 3] + a2 * f[k + sg] + a3 * f[k + sg + 3]) +
-                        z * (a0 * f[k + sb] + a1 * f[k + sb + 3] + a2 * f[k + sb + sg] + a3 * f[k + sb + sg + 3])
-                    val from = (if (c == 0) r else if (c == 1) g else b) / 255f
-                    res = res or (q(from + (graded - from) * amount) shl (16 - c * 8))
-                }
+                val xy = x * y
+                val a3 = xy; val a1 = x - xy; val a2 = y - xy; val a0 = 1f - x - y + xy
+                val w0 = u * a0; val w1 = u * a1; val w2 = u * a2; val w3 = u * a3
+                val w4 = z * a0; val w5 = z * a1; val w6 = z * a2; val w7 = z * a3
+                val p1 = p + 3; val p2 = p + sg; val p3 = p2 + 3
+                val p4 = p + sb; val p5 = p4 + 3; val p6 = p4 + sg; val p7 = p6 + 3
+                val gr = w0 * f[p] + w1 * f[p1] + w2 * f[p2] + w3 * f[p3] + w4 * f[p4] + w5 * f[p5] + w6 * f[p6] + w7 * f[p7]
+                val gg = w0 * f[p + 1] + w1 * f[p1 + 1] + w2 * f[p2 + 1] + w3 * f[p3 + 1] + w4 * f[p4 + 1] + w5 * f[p5 + 1] + w6 * f[p6 + 1] + w7 * f[p7 + 1]
+                val gb = w0 * f[p + 2] + w1 * f[p1 + 2] + w2 * f[p2 + 2] + w3 * f[p3 + 2] + w4 * f[p4 + 2] + w5 * f[p5 + 2] + w6 * f[p6 + 2] + w7 * f[p7 + 2]
+                // from + (graded - from) * amount, in 0..255 units
+                val keep = 1f - amount
+                val scale = 255f * amount
+                var nr = (r * keep + gr * scale + 0.5f).toInt()
+                var ng = (g * keep + gg * scale + 0.5f).toInt()
+                var nb = (b * keep + gb * scale + 0.5f).toInt()
+                if (nr < 0) nr = 0 else if (nr > 255) nr = 255
+                if (ng < 0) ng = 0 else if (ng > 255) ng = 255
+                if (nb < 0) nb = 0 else if (nb > 255) nb = 255
+                val res = (px and 0xFF000000.toInt()) or (nr shl 16) or (ng shl 8) or nb
                 last = px; lastOut = res; have = true
                 buf[i] = res
             }

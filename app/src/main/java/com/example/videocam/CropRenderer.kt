@@ -78,6 +78,7 @@ class CropRenderer(
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var texId = 0
     private var program = 0
+    private val subtitle = SubtitleBurn() // its GL objects go away with this renderer's context
     private var uTex = 0
     private var uR = 0
     private var uG = 0
@@ -714,6 +715,7 @@ class CropRenderer(
             }
             if (segmenter != null) segmentationPass()
             if (!active) return // standby: only the cut-out analysis ran, nothing goes to the encoder
+            subtitle.draw(outW, outH)
             // The recorder's audio runs on the monotonic clock; frames that reach us straight from the camera are
             // stamped on the boot clock (it keeps counting while the phone sleeps), which made clips look hours long.
             val ts = t.timestamp
